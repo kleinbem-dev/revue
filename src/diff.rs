@@ -199,6 +199,7 @@ impl ParsedDiff {
         }
 
         let ignored = &mut self.ignored_files;
+        let mut seen: HashSet<String> = ignored.iter().cloned().collect();
         self.files.retain(|f| {
             let path = effective_path(f);
             for pattern in filters {
@@ -208,8 +209,10 @@ impl ParsedDiff {
                     && matcher.matches(path)
                 {
                     tracing::debug!("Ignoring filtered file: {}", path);
-                    if !ignored.iter().any(|p| p == path) {
-                        ignored.push(path.to_string());
+                    if !seen.contains(path) {
+                        let owned = path.to_string();
+                        seen.insert(owned.clone());
+                        ignored.push(owned);
                     }
                     return false;
                 }
@@ -321,24 +324,6 @@ impl ParsedDiff {
         let max_chars = max_tokens.max(1).saturating_mul(4);
         let mut total_chars = 0;
         let mut out = String::new();
-
-        for ignored in self.ignored_files.iter().take(MAX_IGNORED_FILE_NOTICES) {
-            let note = format!(
-                "=== FILE MODIFIED IN DIFF BUT OMITTED BY review.ignore: {} ===\n\n",
-                sanitize_header_path(ignored)
-            );
-            total_chars += note.len();
-            out.push_str(&note);
-        }
-        stats.omitted_ignored_files = self.ignored_files.len();
-        if self.ignored_files.len() > MAX_IGNORED_FILE_NOTICES {
-            let remaining = self.ignored_files.len() - MAX_IGNORED_FILE_NOTICES;
-            let note = format!(
-                "=== ... AND {remaining} MORE MODIFIED FILE(S) OMITTED BY review.ignore ===\n\n"
-            );
-            total_chars += note.len();
-            out.push_str(&note);
-        }
 
         let mut reviewable_files: Vec<&FilePatch> = Vec::new();
         let mut generated_files: Vec<&FilePatch> = Vec::new();
@@ -482,6 +467,59 @@ impl ParsedDiff {
             total_chars += file_buf.len();
             out.push_str(&file_buf);
             stats.included_files += 1;
+        }
+
+        // Prepend `review.ignore` notices into the remaining budget so they never
+        // crowd out reviewable hunks on small token budgets.
+        stats.omitted_ignored_files = self.ignored_files.len();
+        if !self.ignored_files.is_empty() {
+            let mut ignored_buf = String::new();
+            let mut notice_budget = max_chars.saturating_sub(total_chars);
+            let mut listed = 0usize;
+            let total_ignored = self.ignored_files.len();
+
+            for (idx, ignored) in self
+                .ignored_files
+                .iter()
+                .take(MAX_IGNORED_FILE_NOTICES)
+                .enumerate()
+            {
+                let note = format!(
+                    "=== FILE MODIFIED IN DIFF BUT OMITTED BY review.ignore: {} ===\n\n",
+                    sanitize_header_path(ignored)
+                );
+                let remaining_after = total_ignored - (idx + 1);
+                let reserve = if remaining_after > 0 {
+                    format!(
+                        "=== ... AND {remaining_after} MORE MODIFIED FILE(S) OMITTED BY review.ignore ===\n\n"
+                    )
+                    .len()
+                } else {
+                    0
+                };
+                if note.len() + reserve > notice_budget {
+                    break;
+                }
+                notice_budget -= note.len();
+                ignored_buf.push_str(&note);
+                listed += 1;
+            }
+
+            let remaining = total_ignored - listed;
+            if remaining > 0 {
+                let summary = if listed == 0 {
+                    format!("=== {remaining} MODIFIED FILE(S) OMITTED BY review.ignore ===\n\n")
+                } else {
+                    format!(
+                        "=== ... AND {remaining} MORE MODIFIED FILE(S) OMITTED BY review.ignore ===\n\n"
+                    )
+                };
+                ignored_buf.push_str(&summary);
+            }
+
+            total_chars += ignored_buf.len();
+            ignored_buf.push_str(&out);
+            out = ignored_buf;
         }
 
         stats.estimated_tokens = total_chars / 4;
@@ -824,6 +862,36 @@ mod tests {
         assert!(
             formatted.contains("=== ... AND 5 MORE MODIFIED FILE(S) OMITTED BY review.ignore ==="),
             "{formatted}"
+        );
+    }
+
+    #[test]
+    fn test_format_with_budget_reserves_space_for_reviewable_hunks_before_ignored_notices() {
+        let mut raw = String::from("--- a/src/lib.rs\n+++ b/src/lib.rs\n@@ -1 +1 @@\n-a\n+b\n");
+        for i in 0..25 {
+            raw.push_str(&format!(
+                "--- a/dist/file_{i}.js\n+++ b/dist/file_{i}.js\n@@ -1 +1 @@\n-old\n+new\n"
+            ));
+        }
+        let mut diff = ParsedDiff::parse(&raw).expect("Diff parsing should succeed");
+        diff.apply_filters(&["dist/**".to_string()]);
+
+        // 256 tokens = 1024 chars: 20 individual notices would exceed the whole budget,
+        // so reviewable hunks must be allocated first and remaining notices summarised.
+        let (formatted, stats) = diff.format_with_budget(256);
+        assert_eq!(stats.included_files, 1);
+        assert_eq!(stats.omitted_budget_files, 0);
+        assert_eq!(stats.omitted_ignored_files, 25);
+        assert!(formatted.contains("=== MODIFIED FILE: src/lib.rs ==="));
+        assert!(formatted.contains("+b\n"));
+        assert!(
+            formatted.contains("MORE MODIFIED FILE(S) OMITTED BY review.ignore ==="),
+            "{formatted}"
+        );
+        assert!(
+            formatted.len() <= 256 * 4,
+            "formatted length {} exceeded 1024",
+            formatted.len()
         );
     }
 

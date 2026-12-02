@@ -2205,7 +2205,7 @@ And here is the JSON review output:
                 "prompt should disclose ignored lockfile: {prompt}"
             );
             assert!(
-                prompt.contains("OMITTED"),
+                prompt.contains("listed as OMITTED"),
                 "prompt should instruct model not to flag omitted files as missing: {prompt}"
             );
             assert!(
