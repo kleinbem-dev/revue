@@ -1774,7 +1774,7 @@ mod tests {
     fn test_pass1_detective_prompt_with_pass0_findings() {
         let diff_str = r#"--- a/src/main.rs
 +++ b/src/main.rs
-@@ -1,3 +1,4 @@
+@@ -1,2 +1,3 @@
  fn main() {
 +    let x = 1;
  }
@@ -1955,7 +1955,7 @@ mod tests {
         let diff_text = r#"diff --git a/src/lib.rs b/src/lib.rs
 --- a/src/lib.rs
 +++ b/src/lib.rs
-@@ -10,1 +10,2 @@
+@@ -10,0 +10,1 @@
 +pub fn new_feature() {}
 "#;
         let diff = ParsedDiff::parse(diff_text).unwrap();

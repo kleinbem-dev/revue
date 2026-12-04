@@ -751,7 +751,7 @@ mod tests {
             }
 
             let mut diff = crate::diff::ParsedDiff::parse(
-                "--- a/src/lib.rs\n+++ b/src/lib.rs\n@@ -1,2 +1,2 @@\n-pub fn line_one() {}\n+pub fn line_two() {}\n",
+                "--- a/src/lib.rs\n+++ b/src/lib.rs\n@@ -1,1 +1,1 @@\n-pub fn line_one() {}\n+pub fn line_two() {}\n",
             )
             .unwrap();
             diff.enrich_with_disk_context(Some(&root));
