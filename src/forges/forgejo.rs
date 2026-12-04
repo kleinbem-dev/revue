@@ -10,6 +10,7 @@ use tracing::{info, warn};
 pub struct ForgejoClient {
     base_url: String,
     client: reqwest::Client,
+    raw_token: Option<String>,
 }
 
 #[derive(Serialize)]
@@ -34,18 +35,23 @@ impl ForgejoClient {
                 "Forgejo/Gitea base URL is empty; set forge.url in .revue.yaml or FORGEJO_URL"
             ));
         }
-        let auth = token
-            .filter(|t| !t.trim().is_empty())
-            .map(|t| format!("token {}", t.trim()));
+        let raw_token = token
+            .map(|t| t.trim().to_string())
+            .filter(|t| !t.is_empty());
+        let auth = raw_token.as_ref().map(|t| format!("token {t}"));
         Ok(Self {
             base_url: clean_url,
             client: build_http_client(auth)?,
+            raw_token,
         })
     }
 }
 
 #[async_trait]
 impl Forge for ForgejoClient {
+    async fn git_token(&self, _repo: &str) -> Option<String> {
+        self.raw_token.clone()
+    }
     async fn fetch_pr_diff(&self, repo: &str, pr_index: u64) -> Result<String> {
         let url = format!(
             "{}/api/v1/repos/{}/pulls/{}.diff",

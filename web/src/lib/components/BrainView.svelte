@@ -10,7 +10,8 @@
 	let loadingSkills = $state(true);
 	let errorMessage = $state<string | null>(null);
 	let skillSearch = $state('');
-	let deletingId = $state<number | null>(null);
+	let deletingIds = $state<Record<number, boolean>>({});
+	let feedbackGeneration = 0;
 
 	onMount(() => {
 		const refresh = () => {
@@ -24,11 +25,14 @@
 	});
 
 	async function loadFeedback() {
+		const gen = ++feedbackGeneration;
 		loadingFeedback = true;
 		try {
 			const res = await apiFetch('/api/feedback');
+			if (gen !== feedbackGeneration) return;
 			if (res.ok) {
 				const data = await res.json();
+				if (gen !== feedbackGeneration) return;
 				feedbackList = data.feedback || [];
 			} else if (res.status === 401 || res.status === 403) {
 				errorMessage = 'API authentication required. Configure your REVUE_API_KEY in the top bar.';
@@ -63,7 +67,8 @@
 	}
 
 	async function deleteConstraint(id: number) {
-		deletingId = id;
+		feedbackGeneration++;
+		deletingIds[id] = true;
 		errorMessage = null;
 		try {
 			const res = await apiFetch('/api/feedback/delete', {
@@ -79,7 +84,7 @@
 		} catch (e) {
 			errorMessage = e instanceof Error ? e.message : 'Network error deleting constraint.';
 		} finally {
-			deletingId = null;
+			delete deletingIds[id];
 		}
 	}
 
@@ -104,11 +109,10 @@
 			</p>
 		</div>
 
-		<div class="tab-pill-group" role="tablist" aria-label="Brain sections">
+		<div class="tab-pill-group" role="group" aria-label="Brain sections">
 			<button
 				type="button"
-				role="tab"
-				aria-selected={activeSection === 'memory'}
+				aria-pressed={activeSection === 'memory'}
 				class="tab-pill"
 				class:active={activeSection === 'memory'}
 				onclick={() => (activeSection = 'memory')}
@@ -118,8 +122,7 @@
 			</button>
 			<button
 				type="button"
-				role="tab"
-				aria-selected={activeSection === 'skills'}
+				aria-pressed={activeSection === 'skills'}
 				class="tab-pill"
 				class:active={activeSection === 'skills'}
 				onclick={() => (activeSection = 'skills')}
@@ -171,7 +174,7 @@
 								<span class="repo-badge">{item.repo}</span>
 								<span class="active-badge">
 									<span class="pulse-dot"></span>
-									Active in Judge Prompt
+									Stored in Episodic Memory
 								</span>
 							</div>
 
@@ -193,11 +196,11 @@
 								<button
 									type="button"
 									class="forget-btn"
-									disabled={deletingId === item.id}
+									disabled={Boolean(deletingIds[item.id])}
 									onclick={() => deleteConstraint(item.id)}
 									title="Remove this negative constraint so Revue re-evaluates it in future reviews"
 								>
-									{#if deletingId === item.id}
+									{#if deletingIds[item.id]}
 										<span>⏳</span> Forgetting...
 									{:else}
 										<span>🗑️</span> Forget Constraint
