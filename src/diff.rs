@@ -155,7 +155,9 @@ impl ParsedDiff {
                     pending.valid_lines.insert(*cur_new);
                     pending.added_lines.insert(*cur_new);
                     hunk.lines.push(format!("+{rest}"));
-                    *cur_new += 1;
+                    *cur_new = cur_new
+                        .checked_add(1)
+                        .ok_or_else(|| anyhow!("Line number overflow in unified diff"))?;
                     *rem_new = rem_new.saturating_sub(1);
                 } else if let Some(rest) = line.strip_prefix('-') {
                     hunk.lines.push(format!("-{rest}"));
@@ -163,7 +165,9 @@ impl ParsedDiff {
                 } else if let Some(rest) = line.strip_prefix(' ') {
                     pending.valid_lines.insert(*cur_new);
                     hunk.lines.push(format!(" {rest}"));
-                    *cur_new += 1;
+                    *cur_new = cur_new
+                        .checked_add(1)
+                        .ok_or_else(|| anyhow!("Line number overflow in unified diff"))?;
                     *rem_old = rem_old.saturating_sub(1);
                     *rem_new = rem_new.saturating_sub(1);
                 } else if line.starts_with('\\') {
@@ -562,16 +566,12 @@ fn parse_hunk_range(spec: &str) -> Option<(u64, u64)> {
 }
 
 fn parse_header_path(raw: &str) -> String {
-    let trimmed = raw.trim();
-    if let Some(rest) = trimmed.strip_prefix('"') {
+    let before_tab = raw.split('\t').next().unwrap_or(raw);
+    let trimmed_start = before_tab.trim_start();
+    if let Some(rest) = trimmed_start.strip_prefix('"') {
         return unescape_git_quoted_path(rest);
     }
-    trimmed
-        .split('\t')
-        .next()
-        .unwrap_or(trimmed)
-        .trim()
-        .to_string()
+    trimmed_start.to_string()
 }
 
 /// Decodes a Git C-quoted pathname (after the opening `"`) in a single pass, including octal UTF-8 bytes.

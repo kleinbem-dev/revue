@@ -149,9 +149,14 @@ pub fn is_forgejo_target(config: &RevueConfig, repo: &str) -> bool {
         "github" => false,
         _ => {
             let url = config.forge.url.trim();
+            let host = repo
+                .split('/')
+                .next()
+                .filter(|_| repo.matches('/').count() >= 2)
+                .unwrap_or("");
             (!url.is_empty() && !url.contains("github.com"))
-                || repo.contains("git.")
-                || repo.contains("forgejo")
+                || host.starts_with("git.")
+                || host.starts_with("forgejo.")
         }
     }
 }
@@ -1123,7 +1128,6 @@ async fn execute_review_pipeline_inner(
     } else {
         format!("{} -> {}", provider_name, pass2_provider)
     };
-    merge_pass0_findings(&mut review, active_pass0);
     filter_issues(&mut review.issues, config);
 
     let duration_ms = start_time.elapsed().as_millis() as u64;
@@ -1498,11 +1502,13 @@ pub async fn run_pr_review(
         } else {
             Some(format!("https://github.com/{}.git", repo))
         };
-        crate::tree::EphemeralTreeGuard::prepare(
+        let git_auth_origin = forge.git_auth_origin();
+        crate::tree::EphemeralTreeGuard::prepare_with_origin(
             repo,
             &metadata.head_sha,
             Some(index),
             git_token.as_deref(),
+            git_auth_origin.as_deref(),
             fallback_clone_url.as_deref(),
         )
         .await
