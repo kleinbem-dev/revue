@@ -24,6 +24,8 @@
 	let markingFalsePositive = $state<Record<string, boolean>>({});
 	let localDismissed = $state<Record<string, boolean>>({});
 	let feedbackError = $state<Record<string, string>>({});
+	let clipboardError = $state<Record<string, string>>({});
+	let promptFallback = $state<Record<string, string>>({});
 	let synthesizingRule = $state<Record<string, boolean>>({});
 	let synthesizedRules = $state<Record<string, { id: string; yaml: string; path?: string }>>({});
 	let synthesizeError = $state<Record<string, string>>({});
@@ -67,6 +69,11 @@
 	const linesRemoved = $derived(review.lines_removed);
 
 	function copyPatch(finding: Finding, id: string) {
+		clipboardError[id] = '';
+		if (!navigator.clipboard?.writeText) {
+			clipboardError[id] = 'Clipboard unavailable — copy manually from the snippet above.';
+			return;
+		}
 		const patchContent = finding.snippet || finding.body;
 		navigator.clipboard
 			.writeText(patchContent)
@@ -77,11 +84,13 @@
 				}, 2000);
 			})
 			.catch(() => {
-				feedbackError[id] = 'Clipboard unavailable — copy manually from the snippet above.';
+				clipboardError[id] = 'Clipboard unavailable — copy manually from the snippet above.';
 			});
 	}
 
 	function copyAgentPrompt(finding: Finding, id: string) {
+		clipboardError[id] = '';
+		delete promptFallback[id];
 		const prompt = `Review finding in ${finding.file}:${finding.line}:
 Severity: ${finding.severity.toUpperCase()}
 Issue: ${finding.title}
@@ -90,6 +99,11 @@ ${finding.snippet ? `\nSuggested code fix:\n\`\`\`\n${finding.snippet}\n\`\`\`\n
 Task for Agent:
 Please review this file, apply the recommended fix or architectural adjustment, and verify that the tests and checks pass.`;
 
+		if (!navigator.clipboard?.writeText) {
+			clipboardError[id] = 'Clipboard unavailable — copy prompt manually below.';
+			promptFallback[id] = prompt;
+			return;
+		}
 		navigator.clipboard
 			.writeText(prompt)
 			.then(() => {
@@ -99,7 +113,8 @@ Please review this file, apply the recommended fix or architectural adjustment, 
 				}, 2000);
 			})
 			.catch(() => {
-				feedbackError[id] = 'Clipboard unavailable — copy prompt manually.';
+				clipboardError[id] = 'Clipboard unavailable — copy prompt manually below.';
+				promptFallback[id] = prompt;
 			});
 	}
 
@@ -293,7 +308,9 @@ Please review this file, apply the recommended fix or architectural adjustment, 
 			<div class="findings-list">
 				{#if filteredFindings.length === 0}
 					<div class="empty-state">
-						{#if review.status === 'failed'}
+						{#if findingsList.length > 0 && filter !== 'all'}
+							No {filter} findings matching this filter.
+						{:else if review.status === 'failed'}
 							Review failed — no findings recorded.
 						{:else if review.status === 'pending' || review.status === 'running'}
 							Review in progress — no findings yet.
@@ -409,6 +426,20 @@ Please review this file, apply the recommended fix or architectural adjustment, 
 							{#if feedbackError[findingKey]}
 								<div class="synthesized-error-box" role="alert">
 									<span>⚠️ {feedbackError[findingKey]}</span>
+								</div>
+							{/if}
+
+							{#if clipboardError[findingKey]}
+								<div class="synthesized-error-box" role="alert">
+									<span>⚠️ {clipboardError[findingKey]}</span>
+									{#if promptFallback[findingKey]}
+										<textarea
+											readonly
+											rows="6"
+											style="width: 100%; margin-top: 0.5rem; font-family: monospace; font-size: 0.8rem;"
+											value={promptFallback[findingKey]}
+										></textarea>
+									{/if}
 								</div>
 							{/if}
 

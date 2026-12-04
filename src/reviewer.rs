@@ -1502,11 +1502,13 @@ pub async fn run_pr_review(
         } else {
             Some(format!("https://github.com/{}.git", repo))
         };
-        crate::tree::EphemeralTreeGuard::prepare(
+        let git_auth_origin = forge.git_auth_origin();
+        crate::tree::EphemeralTreeGuard::prepare_with_origin(
             repo,
             &metadata.head_sha,
             Some(index),
             git_token.as_deref(),
+            git_auth_origin.as_deref(),
             fallback_clone_url.as_deref(),
         )
         .await

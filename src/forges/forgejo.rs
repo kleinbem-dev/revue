@@ -52,6 +52,12 @@ impl Forge for ForgejoClient {
     async fn git_token(&self, _repo: &str) -> Option<String> {
         self.raw_token.clone()
     }
+
+    fn git_auth_origin(&self) -> Option<String> {
+        reqwest::Url::parse(&self.base_url)
+            .ok()
+            .map(|u| u.origin().ascii_serialization())
+    }
     async fn fetch_pr_diff(&self, repo: &str, pr_index: u64) -> Result<String> {
         let url = format!(
             "{}/api/v1/repos/{}/pulls/{}.diff",

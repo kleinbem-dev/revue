@@ -239,6 +239,7 @@ async fn fetch_refspec_into_bare(
     remote_url: &str,
     refspec: &str,
     git_token: Option<&str>,
+    git_auth_origin: Option<&str>,
     ssh_command: Option<&str>,
 ) -> bool {
     let mut fetch_cmd = isolated_bare_git(bare_dir);
@@ -246,7 +247,16 @@ async fn fetch_refspec_into_bare(
         .env("GIT_TERMINAL_PROMPT", "0")
         .env("GIT_ASKPASS", "");
 
-    if remote_url.starts_with("https://")
+    let is_http = remote_url.starts_with("https://") || remote_url.starts_with("http://");
+    let origin_allowed = git_auth_origin.is_none_or(|allowed| {
+        reqwest::Url::parse(remote_url)
+            .ok()
+            .is_some_and(|u| u.origin().ascii_serialization() == allowed)
+    });
+
+    if is_http
+        && origin_allowed
+        && (remote_url.starts_with("https://") || git_auth_origin.is_some())
         && let Some(tok) = git_token.map(str::trim).filter(|t| !t.is_empty())
     {
         let basic =
@@ -316,6 +326,25 @@ impl EphemeralTreeGuard {
         git_token: Option<&str>,
         fallback_clone_url: Option<&str>,
     ) -> Option<Self> {
+        Self::prepare_with_origin(
+            repo_name,
+            head_sha,
+            pr_number,
+            git_token,
+            None,
+            fallback_clone_url,
+        )
+        .await
+    }
+
+    pub async fn prepare_with_origin(
+        repo_name: &str,
+        head_sha: &str,
+        pr_number: Option<u64>,
+        git_token: Option<&str>,
+        git_auth_origin: Option<&str>,
+        fallback_clone_url: Option<&str>,
+    ) -> Option<Self> {
         let repo_root = resolve_repo_root(repo_name);
         Self::prepare_inner(
             repo_root.as_deref(),
@@ -323,6 +352,7 @@ impl EphemeralTreeGuard {
             head_sha,
             pr_number,
             git_token,
+            git_auth_origin,
             fallback_clone_url,
         )
         .await
@@ -343,6 +373,7 @@ impl EphemeralTreeGuard {
             pr_number,
             git_token,
             None,
+            None,
         )
         .await
     }
@@ -353,6 +384,7 @@ impl EphemeralTreeGuard {
         head_sha: &str,
         pr_number: Option<u64>,
         git_token: Option<&str>,
+        git_auth_origin: Option<&str>,
         fallback_clone_url: Option<&str>,
     ) -> Option<Self> {
         // Reject invalid or non-hexadecimal git SHAs
@@ -445,6 +477,7 @@ impl EphemeralTreeGuard {
                         &remote_url,
                         &refspec,
                         git_token,
+                        git_auth_origin,
                         ssh_command.as_deref(),
                     )
                     .await;
@@ -455,6 +488,7 @@ impl EphemeralTreeGuard {
                             &remote_url,
                             head_sha,
                             git_token,
+                            git_auth_origin,
                             ssh_command.as_deref(),
                         )
                         .await;
@@ -465,6 +499,7 @@ impl EphemeralTreeGuard {
                         &remote_url,
                         head_sha,
                         git_token,
+                        git_auth_origin,
                         ssh_command.as_deref(),
                     )
                     .await;
@@ -820,6 +855,7 @@ mod tests {
                 Some(&local_dir),
                 "owner/demo-repo",
                 &sha,
+                None,
                 None,
                 None,
                 None,

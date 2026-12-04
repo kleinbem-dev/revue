@@ -71,6 +71,11 @@ pub trait Forge: Send + Sync {
         None
     }
 
+    /// Optional origin (scheme + host + port) to which `git_token` may be sent.
+    fn git_auth_origin(&self) -> Option<String> {
+        None
+    }
+
     /// Post an inline code review with comments and summary
     async fn post_review(
         &self,

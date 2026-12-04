@@ -44,6 +44,11 @@
 
 	function copyYaml() {
 		copyFailed = false;
+		copied = false;
+		if (!navigator.clipboard?.writeText) {
+			copyFailed = true;
+			return;
+		}
 		navigator.clipboard
 			.writeText(generatedYaml)
 			.then(() => {

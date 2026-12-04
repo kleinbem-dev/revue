@@ -12,6 +12,7 @@
 	let skillSearch = $state('');
 	let deletingIds = $state<Record<number, boolean>>({});
 	let feedbackGeneration = 0;
+	let deletedFeedbackIds = new Set<number>();
 
 	onMount(() => {
 		const refresh = () => {
@@ -33,16 +34,21 @@
 			if (res.ok) {
 				const data = await res.json();
 				if (gen !== feedbackGeneration) return;
-				feedbackList = data.feedback || [];
+				feedbackList = (data.feedback || []).filter(
+					(f: FeedbackRecord) => !deletedFeedbackIds.has(f.id)
+				);
 			} else if (res.status === 401 || res.status === 403) {
 				errorMessage = 'API authentication required. Configure your REVUE_API_KEY in the top bar.';
 			} else {
 				errorMessage = `Failed to load episodic memory (HTTP ${res.status}).`;
 			}
 		} catch (e) {
+			if (gen !== feedbackGeneration) return;
 			errorMessage = e instanceof Error ? e.message : 'Failed to connect to Revue daemon.';
 		} finally {
-			loadingFeedback = false;
+			if (gen === feedbackGeneration) {
+				loadingFeedback = false;
+			}
 		}
 	}
 
@@ -67,7 +73,6 @@
 	}
 
 	async function deleteConstraint(id: number) {
-		feedbackGeneration++;
 		deletingIds[id] = true;
 		errorMessage = null;
 		try {
@@ -77,6 +82,7 @@
 				body: JSON.stringify({ id })
 			});
 			if (res.ok) {
+				deletedFeedbackIds.add(id);
 				feedbackList = feedbackList.filter((f) => f.id !== id);
 			} else {
 				errorMessage = `Failed to delete constraint (HTTP ${res.status}).`;
