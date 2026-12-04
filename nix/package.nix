@@ -42,7 +42,7 @@ let
     src = "${localSrc}/web";
 
     npmDepsFetcherVersion = 2;
-    npmDepsHash = "sha256-yOneM501U2xPB+zUov1PH7DweZsEKxq9YmtLhhXfzPM=";
+    npmDepsHash = "sha256-cqPPGes2sHzpgZq/pJTMV9mdp2um4jTzgmMxWIwfRBY=";
 
     strictDeps = true;
     __structuredAttrs = true;
