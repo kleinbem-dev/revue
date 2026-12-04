@@ -87,10 +87,18 @@ impl ParsedDiff {
         let mut pending = PendingFile::default();
         let mut active_hunk: Option<(DiffHunk, u64, u64, u64)> = None;
 
-        let flush_hunk = |active: &mut Option<(DiffHunk, u64, u64, u64)>, pf: &mut PendingFile| {
-            if let Some((hunk, _, _, _)) = active.take() {
+        let flush_hunk = |active: &mut Option<(DiffHunk, u64, u64, u64)>,
+                          pf: &mut PendingFile|
+         -> Result<()> {
+            if let Some((hunk, _, rem_old, rem_new)) = active.take() {
+                if rem_old != 0 || rem_new != 0 {
+                    bail!(
+                        "Failed to parse unified diff: incomplete hunk (remaining old={rem_old}, new={rem_new})"
+                    );
+                }
                 pf.hunks.push(hunk);
             }
+            Ok(())
         };
 
         let mut idx = 0;
@@ -98,7 +106,7 @@ impl ParsedDiff {
             let line = lines[idx];
 
             if line.starts_with("diff --git ") {
-                flush_hunk(&mut active_hunk, &mut pending);
+                flush_hunk(&mut active_hunk, &mut pending)?;
                 pending.flush(&mut files)?;
                 idx += 1;
                 continue;
@@ -113,7 +121,7 @@ impl ParsedDiff {
                     .get(idx + 1)
                     .is_some_and(|next| next.starts_with("+++ "))
             {
-                flush_hunk(&mut active_hunk, &mut pending);
+                flush_hunk(&mut active_hunk, &mut pending)?;
                 pending.flush(&mut files)?;
                 let raw_new = lines[idx + 1]
                     .strip_prefix("+++ ")
@@ -130,7 +138,7 @@ impl ParsedDiff {
                 if pending.new_header.is_none() {
                     bail!("Failed to parse unified diff: hunk header without file header");
                 }
-                flush_hunk(&mut active_hunk, &mut pending);
+                flush_hunk(&mut active_hunk, &mut pending)?;
                 let (old_start, old_lines, new_start, new_lines) = parse_hunk_header(line)?;
                 active_hunk = Some((
                     DiffHunk {
@@ -152,33 +160,56 @@ impl ParsedDiff {
                 active_hunk
             {
                 if let Some(rest) = line.strip_prefix('+') {
+                    if *rem_new == 0 {
+                        bail!("Failed to parse unified diff: unexpected extra `+` line in hunk");
+                    }
                     pending.valid_lines.insert(*cur_new);
                     pending.added_lines.insert(*cur_new);
                     hunk.lines.push(format!("+{rest}"));
                     *cur_new = cur_new
                         .checked_add(1)
                         .ok_or_else(|| anyhow!("Line number overflow in unified diff"))?;
-                    *rem_new = rem_new.saturating_sub(1);
+                    *rem_new -= 1;
                 } else if let Some(rest) = line.strip_prefix('-') {
+                    if *rem_old == 0 {
+                        bail!("Failed to parse unified diff: unexpected extra `-` line in hunk");
+                    }
                     hunk.lines.push(format!("-{rest}"));
-                    *rem_old = rem_old.saturating_sub(1);
+                    *rem_old -= 1;
                 } else if let Some(rest) = line.strip_prefix(' ') {
+                    if *rem_old == 0 || *rem_new == 0 {
+                        bail!(
+                            "Failed to parse unified diff: unexpected extra context line in hunk"
+                        );
+                    }
                     pending.valid_lines.insert(*cur_new);
                     hunk.lines.push(format!(" {rest}"));
                     *cur_new = cur_new
                         .checked_add(1)
                         .ok_or_else(|| anyhow!("Line number overflow in unified diff"))?;
-                    *rem_old = rem_old.saturating_sub(1);
-                    *rem_new = rem_new.saturating_sub(1);
+                    *rem_old -= 1;
+                    *rem_new -= 1;
                 } else if line.starts_with('\\') {
                     // `\ No newline at end of file` carries metadata only and does not advance line numbers.
                 } else if line.is_empty() {
+                    if *rem_old == 0 && *rem_new == 0 {
+                        // Ignore trailing or separator blank lines after a completed hunk.
+                        idx += 1;
+                        continue;
+                    }
+                    if *rem_old == 0 || *rem_new == 0 {
+                        bail!(
+                            "Failed to parse unified diff: unexpected extra blank context line in hunk"
+                        );
+                    }
                     // Unprefixed blank context lines emitted by stripped editors.
                     pending.valid_lines.insert(*cur_new);
                     hunk.lines.push(" ".to_string());
-                    *cur_new += 1;
-                    *rem_old = rem_old.saturating_sub(1);
-                    *rem_new = rem_new.saturating_sub(1);
+                    *cur_new = cur_new
+                        .checked_add(1)
+                        .ok_or_else(|| anyhow!("Line number overflow in unified diff"))?;
+                    *rem_old -= 1;
+                    *rem_new -= 1;
                 } else {
                     bail!("Failed to parse unified diff: unexpected hunk line `{line}`");
                 }
@@ -187,7 +218,7 @@ impl ParsedDiff {
             idx += 1;
         }
 
-        flush_hunk(&mut active_hunk, &mut pending);
+        flush_hunk(&mut active_hunk, &mut pending)?;
         pending.flush(&mut files)?;
 
         Ok(Self {
@@ -779,7 +810,7 @@ mod tests {
  }
 --- a/flake.lock
 +++ b/flake.lock
-@@ -1,2 +1,2 @@
+@@ -1,1 +1,1 @@
 -{"nodes": {}}
 +{"nodes": {"test": {}}}
 "#;
@@ -970,7 +1001,7 @@ mod tests {
     fn test_format_with_budget_truncation_strictly_within_character_limit() {
         const SINGLE_DIFF: &str = r#"--- a/src/long.rs
 +++ b/src/long.rs
-@@ -1,5 +1,10 @@
+@@ -1,1 +1,5 @@
  line 1
 +line 2
 +line 3
@@ -991,7 +1022,7 @@ mod tests {
     fn test_format_with_budget_deleted_file_unified_header() {
         const DELETED_SOURCE: &str = r#"--- a/src/old.rs
 +++ /dev/null
-@@ -1,2 +0,0 @@
+@@ -1,1 +0,0 @@
 -fn deprecated() {}
 "#;
         let diff = ParsedDiff::parse(DELETED_SOURCE).expect("Diff parsing should succeed");
@@ -1232,5 +1263,37 @@ rename to src/new name.rs
         assert_eq!(parsed.files[0].hunks.len(), 1);
         assert!(parsed.is_added_line("src/café\\tab.rs", 2));
         assert!(parsed.is_valid_line("src/café\\tab.rs", 3));
+    }
+
+    #[test]
+    fn test_parse_rejects_incomplete_hunk_at_eof_and_before_next_hunk() {
+        let eof_truncated = "--- a/src/a.rs\n+++ b/src/a.rs\n@@ -1,2 +1,2 @@\n-a\n+b\n";
+        let err = ParsedDiff::parse(eof_truncated).unwrap_err().to_string();
+        assert!(err.contains("incomplete hunk"), "{err}");
+
+        let mid_truncated = "\
+--- a/src/a.rs
++++ b/src/a.rs
+@@ -1,2 +1,2 @@
+-a
++b
+@@ -10,1 +10,1 @@
+-c
++d
+";
+        let err = ParsedDiff::parse(mid_truncated).unwrap_err().to_string();
+        assert!(err.contains("incomplete hunk"), "{err}");
+    }
+
+    #[test]
+    fn test_parse_rejects_excess_hunk_lines() {
+        let extra_add = "--- a/src/a.rs\n+++ b/src/a.rs\n@@ -1,1 +1,1 @@\n-a\n+b\n+c\n";
+        assert!(ParsedDiff::parse(extra_add).is_err());
+
+        let extra_del = "--- a/src/a.rs\n+++ b/src/a.rs\n@@ -1,1 +1,1 @@\n-a\n-b\n+c\n";
+        assert!(ParsedDiff::parse(extra_del).is_err());
+
+        let extra_ctx = "--- a/src/a.rs\n+++ b/src/a.rs\n@@ -1,1 +1,1 @@\n a\n b\n";
+        assert!(ParsedDiff::parse(extra_ctx).is_err());
     }
 }
