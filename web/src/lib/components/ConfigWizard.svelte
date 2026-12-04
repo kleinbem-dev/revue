@@ -14,6 +14,7 @@
 	});
 
 	let copied = $state(false);
+	let copyFailed = $state(false);
 
 	const toneByProfile: Record<WizardConfig['profile'], string> = {
 		chill: 'Short and direct. Lead with the problem and the fix. No praise, no filler.',
@@ -42,12 +43,23 @@
 	);
 
 	function copyYaml() {
-		navigator.clipboard.writeText(generatedYaml).then(() => {
-			copied = true;
-			setTimeout(() => {
-				copied = false;
-			}, 2000);
-		});
+		copyFailed = false;
+		copied = false;
+		if (!navigator.clipboard?.writeText) {
+			copyFailed = true;
+			return;
+		}
+		navigator.clipboard
+			.writeText(generatedYaml)
+			.then(() => {
+				copied = true;
+				setTimeout(() => {
+					copied = false;
+				}, 2000);
+			})
+			.catch(() => {
+				copyFailed = true;
+			});
 	}
 
 	function downloadYaml() {
@@ -76,6 +88,8 @@
 			<button type="button" class="btn primary" onclick={copyYaml}>
 				{#if copied}
 					<span>✓</span> Copied .revue.yaml!
+				{:else if copyFailed}
+					<span>⚠️</span> Copy failed — use Download
 				{:else}
 					<span>📋</span> Copy .revue.yaml
 				{/if}
@@ -223,7 +237,7 @@
 						<code>.revue.yaml</code>
 					</div>
 					<button type="button" class="copy-small-btn" onclick={copyYaml}>
-						{#if copied}Copied!{:else}Copy YAML{/if}
+						{#if copied}Copied!{:else if copyFailed}Copy failed{:else}Copy YAML{/if}
 					</button>
 				</div>
 				<pre class="yaml-code"><code>{generatedYaml}</code></pre>

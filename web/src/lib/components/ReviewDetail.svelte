@@ -21,10 +21,12 @@
 	let filter = $state<'all' | SeverityBucket>('all');
 	let copiedFindingId = $state<string | null>(null);
 	let copiedPromptId = $state<string | null>(null);
-	let markingFalsePositive = $state<string | null>(null);
+	let markingFalsePositive = $state<Record<string, boolean>>({});
 	let localDismissed = $state<Record<string, boolean>>({});
 	let feedbackError = $state<Record<string, string>>({});
-	let synthesizingRule = $state<string | null>(null);
+	let clipboardError = $state<Record<string, string>>({});
+	let promptFallback = $state<Record<string, string>>({});
+	let synthesizingRule = $state<Record<string, boolean>>({});
 	let synthesizedRules = $state<Record<string, { id: string; yaml: string; path?: string }>>({});
 	let synthesizeError = $state<Record<string, string>>({});
 
@@ -67,16 +69,28 @@
 	const linesRemoved = $derived(review.lines_removed);
 
 	function copyPatch(finding: Finding, id: string) {
+		clipboardError[id] = '';
+		if (!navigator.clipboard?.writeText) {
+			clipboardError[id] = 'Clipboard unavailable — copy manually from the snippet above.';
+			return;
+		}
 		const patchContent = finding.snippet || finding.body;
-		navigator.clipboard.writeText(patchContent).then(() => {
-			copiedFindingId = id;
-			setTimeout(() => {
-				if (copiedFindingId === id) copiedFindingId = null;
-			}, 2000);
-		});
+		navigator.clipboard
+			.writeText(patchContent)
+			.then(() => {
+				copiedFindingId = id;
+				setTimeout(() => {
+					if (copiedFindingId === id) copiedFindingId = null;
+				}, 2000);
+			})
+			.catch(() => {
+				clipboardError[id] = 'Clipboard unavailable — copy manually from the snippet above.';
+			});
 	}
 
 	function copyAgentPrompt(finding: Finding, id: string) {
+		clipboardError[id] = '';
+		delete promptFallback[id];
 		const prompt = `Review finding in ${finding.file}:${finding.line}:
 Severity: ${finding.severity.toUpperCase()}
 Issue: ${finding.title}
@@ -85,16 +99,27 @@ ${finding.snippet ? `\nSuggested code fix:\n\`\`\`\n${finding.snippet}\n\`\`\`\n
 Task for Agent:
 Please review this file, apply the recommended fix or architectural adjustment, and verify that the tests and checks pass.`;
 
-		navigator.clipboard.writeText(prompt).then(() => {
-			copiedPromptId = id;
-			setTimeout(() => {
-				if (copiedPromptId === id) copiedPromptId = null;
-			}, 2000);
-		});
+		if (!navigator.clipboard?.writeText) {
+			clipboardError[id] = 'Clipboard unavailable — copy prompt manually below.';
+			promptFallback[id] = prompt;
+			return;
+		}
+		navigator.clipboard
+			.writeText(prompt)
+			.then(() => {
+				copiedPromptId = id;
+				setTimeout(() => {
+					if (copiedPromptId === id) copiedPromptId = null;
+				}, 2000);
+			})
+			.catch(() => {
+				clipboardError[id] = 'Clipboard unavailable — copy prompt manually below.';
+				promptFallback[id] = prompt;
+			});
 	}
 
 	async function markFalsePositive(finding: Finding, id: string) {
-		markingFalsePositive = id;
+		markingFalsePositive[id] = true;
 		feedbackError[id] = '';
 		try {
 			const res = await apiFetch('/api/feedback', {
@@ -119,12 +144,12 @@ Please review this file, apply the recommended fix or architectural adjustment, 
 		} catch (e) {
 			feedbackError[id] = e instanceof Error ? e.message : 'Network error submitting feedback';
 		} finally {
-			markingFalsePositive = null;
+			delete markingFalsePositive[id];
 		}
 	}
 
 	async function synthesizeAstRule(finding: Finding, id: string) {
-		synthesizingRule = id;
+		synthesizingRule[id] = true;
 		synthesizeError[id] = '';
 		try {
 			const res = await apiFetch('/api/rules/synthesize', {
@@ -154,7 +179,7 @@ Please review this file, apply the recommended fix or architectural adjustment, 
 			synthesizeError[id] =
 				e instanceof Error ? e.message : 'Network error synthesizing rule';
 		} finally {
-			synthesizingRule = null;
+			delete synthesizingRule[id];
 		}
 	}
 </script>
@@ -282,7 +307,17 @@ Please review this file, apply the recommended fix or architectural adjustment, 
 
 			<div class="findings-list">
 				{#if filteredFindings.length === 0}
-					<div class="empty-state">No findings matching this filter. Clean diff! ✨</div>
+					<div class="empty-state">
+						{#if findingsList.length > 0 && filter !== 'all'}
+							No {filter} findings matching this filter.
+						{:else if review.status === 'failed'}
+							Review failed — no findings recorded.
+						{:else if review.status === 'pending' || review.status === 'running'}
+							Review in progress — no findings yet.
+						{:else}
+							No findings matching this filter. Clean diff! ✨
+						{/if}
+					</div>
 				{:else}
 					{#each filteredFindings as { finding, findingKey } (findingKey)}
 						{@const bucket = severityBucket(finding.severity)}
@@ -351,11 +386,11 @@ Please review this file, apply the recommended fix or architectural adjustment, 
 								<button
 									type="button"
 									class="action-btn ast-btn"
-									disabled={synthesizingRule === findingKey}
+									disabled={Boolean(synthesizingRule[findingKey])}
 									onclick={() => synthesizeAstRule(finding, findingKey)}
 									title="Synthesize a deterministic Semgrep AST YAML rule so this anti-pattern is caught locally"
 								>
-									{#if synthesizingRule === findingKey}
+									{#if synthesizingRule[findingKey]}
 										<span>⚡</span> Synthesizing...
 									{:else if synthesizedRules[findingKey]}
 										<span class="success-icon">✓</span> Rule Learned!
@@ -375,11 +410,11 @@ Please review this file, apply the recommended fix or architectural adjustment, 
 									<button
 										type="button"
 										class="action-btn dismiss-btn"
-										disabled={markingFalsePositive === findingKey}
+										disabled={Boolean(markingFalsePositive[findingKey])}
 										onclick={() => markFalsePositive(finding, findingKey)}
 										title="Mark this finding as a false positive so future reviews of {review.repo} suppress it"
 									>
-										{#if markingFalsePositive === findingKey}
+										{#if markingFalsePositive[findingKey]}
 											<span>⏳</span> Saving...
 										{:else}
 											<span>👎</span> False Alarm
@@ -391,6 +426,20 @@ Please review this file, apply the recommended fix or architectural adjustment, 
 							{#if feedbackError[findingKey]}
 								<div class="synthesized-error-box" role="alert">
 									<span>⚠️ {feedbackError[findingKey]}</span>
+								</div>
+							{/if}
+
+							{#if clipboardError[findingKey]}
+								<div class="synthesized-error-box" role="alert">
+									<span>⚠️ {clipboardError[findingKey]}</span>
+									{#if promptFallback[findingKey]}
+										<textarea
+											readonly
+											rows="6"
+											style="width: 100%; margin-top: 0.5rem; font-family: monospace; font-size: 0.8rem;"
+											value={promptFallback[findingKey]}
+										></textarea>
+									{/if}
 								</div>
 							{/if}
 
