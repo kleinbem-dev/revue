@@ -123,6 +123,10 @@ pub struct ProvidersConfig {
     pub openai_url: String,
     #[serde(default = "default_openai_model")]
     pub openai_model: String,
+    /// `--model` for the Claude CLI (alias or full ID). Unset follows the plan's
+    /// default, which changes under Revue without notice.
+    #[serde(default = "default_claude_model")]
+    pub claude_model: Option<String>,
 }
 
 fn default_cascade() -> Vec<String> {
@@ -172,6 +176,13 @@ fn default_openai_url() -> String {
     std::env::var("OPENAI_BASE_URL").unwrap_or_else(|_| "https://api.openai.com/v1".to_string())
 }
 
+fn default_claude_model() -> Option<String> {
+    std::env::var("REVUE_CLAUDE_MODEL")
+        .ok()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+}
+
 fn default_openai_model() -> String {
     std::env::var("OPENAI_MODEL").unwrap_or_else(|_| "gpt-4o-mini".to_string())
 }
@@ -189,6 +200,7 @@ impl Default for ProvidersConfig {
             gemini_model: default_gemini_model(),
             openai_url: default_openai_url(),
             openai_model: default_openai_model(),
+            claude_model: default_claude_model(),
         }
     }
 }

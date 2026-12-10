@@ -230,6 +230,7 @@ providers:
   ollama_url: "http://127.0.0.1:11434"
   ollama_model: "qwen2.5-coder:14b"
   gemini_model: "gemini-2.0-flash"
+  # claude_model: "opus"  # Or set REVUE_CLAUDE_MODEL; unset follows the plan's default
 
 review:
   language: en-GB
