@@ -447,7 +447,11 @@ async fn get_status(State(state): State<Arc<ServerState>>) -> impl IntoResponse 
                 providers.push(ProviderStatus {
                     name: "Claude CLI".to_string(),
                     r#type: "cli".to_string(),
-                    model: "claude-sonnet".to_string(),
+                    model: cfg
+                        .providers
+                        .claude_model
+                        .clone()
+                        .unwrap_or_else(|| "plan default".to_string()),
                     status: "configured".to_string(),
                     cost_per_token: "Shielded".to_string(),
                     latency_avg: "—".to_string(),

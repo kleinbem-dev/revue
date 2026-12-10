@@ -110,7 +110,9 @@ pub fn build_provider_chain(config: &RevueConfig) -> ProviderChain {
                 ));
             }
             "claude" | "claude-cli" => {
-                providers.push(Box::new(ClaudeCliProvider::new()));
+                providers.push(Box::new(ClaudeCliProvider::new(
+                    config.providers.claude_model.clone(),
+                )));
             }
             "gemini" | "gemini-api" => {
                 if let Ok(gemini) = GeminiProvider::new(config.providers.gemini_model.clone()) {

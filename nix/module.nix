@@ -90,6 +90,13 @@ let
       description = "Optional directory of domain SKILL.md review guides (REVUE_SKILLS_DIR).";
     };
 
+    claudeModel = lib.mkOption {
+      type = lib.types.nullOr lib.types.str;
+      default = null;
+      example = "opus";
+      description = "Model for the Claude CLI provider (REVUE_CLAUDE_MODEL); null follows the subscription's default.";
+    };
+
     persistencePath = lib.mkOption {
       type = lib.types.str;
       default = "/nix/persist";
@@ -101,7 +108,8 @@ let
   extraEnv =
     lib.optional (cfg.databaseUrl != null) "DATABASE_URL=${cfg.databaseUrl}"
     ++ lib.optional (cfg.workspaceRoot != null) "REVUE_WORKSPACE_ROOT=${toString cfg.workspaceRoot}"
-    ++ lib.optional (cfg.skillsDir != null) "REVUE_SKILLS_DIR=${toString cfg.skillsDir}";
+    ++ lib.optional (cfg.skillsDir != null) "REVUE_SKILLS_DIR=${toString cfg.skillsDir}"
+    ++ lib.optional (cfg.claudeModel != null) "REVUE_CLAUDE_MODEL=${cfg.claudeModel}";
 in
 {
   options.services.revue = revueModuleOptions;
