@@ -164,6 +164,8 @@ pub fn find_matching_skills(
         return Vec::new();
     };
 
+    // Two rules may name the same skill; it still goes into the prompt once.
+    let mut seen = std::collections::HashSet::new();
     rules
         .iter()
         .filter(|rule| {
@@ -171,7 +173,7 @@ pub fn find_matching_skills(
             if !plain {
                 warn!("Ignoring skill rule with invalid name '{}'", rule.name);
             }
-            plain && rule_matches(rule, changed_files)
+            plain && rule_matches(rule, changed_files) && seen.insert(rule.name.as_str())
         })
         .filter_map(|rule| {
             let skill = load_skill_from_dir(&dir.join(&rule.name));
@@ -212,11 +214,13 @@ pub fn list_all_skills(skills_dir: Option<&Path>, rules: &[SkillRule]) -> Vec<Sk
                 .and_then(|n| n.to_str())
                 .unwrap_or(&skill.name)
                 .to_string();
-            let triggers = rules
-                .iter()
-                .find(|r| r.name == id)
-                .map(|r| r.paths.clone())
-                .unwrap_or_default();
+            // The dashboard keys its list by trigger, so each glob appears once.
+            let mut triggers: Vec<String> = Vec::new();
+            for path in rules.iter().filter(|r| r.name == id).flat_map(|r| &r.paths) {
+                if !triggers.contains(path) {
+                    triggers.push(path.clone());
+                }
+            }
             skills.push(SkillSummary {
                 id,
                 name: skill.name,
@@ -350,6 +354,21 @@ mod tests {
             find_matching_skills(Some(&dir), &root_only, &rules).len(),
             1
         );
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_skill_named_by_two_rules_loads_once() {
+        let dir = skills_dir("dup", &["nix-style"]);
+        let rules = [
+            rule("nix-style", &["**/*.nix"]),
+            rule("nix-style", &["**/flake.lock", "**/*.nix"]),
+        ];
+        let files = vec!["flake.nix".to_string(), "flake.lock".to_string()];
+
+        assert_eq!(find_matching_skills(Some(&dir), &files, &rules).len(), 1);
+        let listed = list_all_skills(Some(&dir), &rules);
+        assert_eq!(listed[0].triggers, vec!["**/*.nix", "**/flake.lock"]);
         let _ = std::fs::remove_dir_all(dir);
     }
 
