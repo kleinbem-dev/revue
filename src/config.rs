@@ -224,7 +224,9 @@ pub struct ReviewSection {
     pub semgrep: bool,
     #[serde(default)]
     pub semgrep_config: Option<String>,
-    #[serde(default)]
+    /// Globs left out of the review. A `review` section without this key keeps
+    /// the lockfile defaults; `ignore: []` reviews everything.
+    #[serde(default = "default_ignore")]
     pub ignore: Vec<String>,
     #[serde(default)]
     pub skills_dir: Option<String>,
@@ -253,6 +255,14 @@ fn default_min_severity() -> String {
 
 fn default_max_diff_tokens() -> usize {
     24_000
+}
+
+fn default_ignore() -> Vec<String> {
+    vec![
+        "**/flake.lock".to_string(),
+        "**/Cargo.lock".to_string(),
+        "**/package-lock.json".to_string(),
+    ]
 }
 
 fn default_max_skills_chars() -> usize {
@@ -288,11 +298,7 @@ impl Default for ReviewSection {
             two_pass: true,
             semgrep: true,
             semgrep_config: None,
-            ignore: vec![
-                "**/flake.lock".to_string(),
-                "**/Cargo.lock".to_string(),
-                "**/package-lock.json".to_string(),
-            ],
+            ignore: default_ignore(),
             rules: Vec::new(),
             skills_dir: None,
             skills: Vec::new(),
@@ -566,6 +572,17 @@ mod tests {
         let unset: RevueConfig = serde_saphyr::from_str("version: 1\n").unwrap();
         assert!(unset.review.skills.is_empty());
         assert_eq!(unset.review.max_skills_chars, 16_000);
+    }
+
+    #[test]
+    fn test_partial_review_section_keeps_lockfiles_ignored() {
+        let partial: RevueConfig =
+            serde_saphyr::from_str("review:\n  min_severity: error\n").unwrap();
+        assert_eq!(partial.review.ignore, ReviewSection::default().ignore);
+        assert!(partial.review.ignore.contains(&"**/flake.lock".to_string()));
+
+        let explicit: RevueConfig = serde_saphyr::from_str("review:\n  ignore: []\n").unwrap();
+        assert!(explicit.review.ignore.is_empty());
     }
 
     #[test]

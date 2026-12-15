@@ -73,6 +73,21 @@ test('generateRevueYaml emits plain globs without negated ! prefixes', () => {
 	assert.match(yaml, /Never use unwrap\(\) in handlers\./);
 });
 
+test('generateRevueYaml writes an explicit empty ignore list when nothing is ticked', () => {
+	const yaml = generateRevueYaml({
+		min_severity: 'warning',
+		two_pass: true,
+		semgrep: true,
+		ignore_lockfiles: false,
+		ignore_vendor: false,
+		ignore_generated: false,
+		tone: '',
+		custom_guidelines: ''
+	});
+
+	assert.match(yaml, /^ {2}ignore: \[\]$/m);
+});
+
 test('buildApiHeaders attaches X-Revue-Key only when non-empty and absent', () => {
 	const withKey = buildApiHeaders({ 'Content-Type': 'application/json' }, '  secret-123  ');
 	assert.equal(withKey.get('X-Revue-Key'), 'secret-123');

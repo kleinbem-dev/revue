@@ -135,6 +135,9 @@ export function generateRevueYaml(opts: WizardYamlOptions): string {
 		for (const pattern of ignores) {
 			lines.push(`    - ${JSON.stringify(pattern)}`);
 		}
+	} else {
+		// Without the key the daemon ignores lockfiles by default; nothing ticked means review everything.
+		lines.push('', '  ignore: []');
 	}
 
 	const trimmedGuidelines = opts.custom_guidelines.trim();
