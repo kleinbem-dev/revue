@@ -1435,11 +1435,11 @@ fn build_forge(config: &RevueConfig, repo: &str) -> Result<Box<dyn Forge>> {
     }
 }
 
-/// Body of the note a PR gets when no provider could review a push.
+/// Body of the note a PR gets when a review attempt failed on every provider.
 /// Provider errors stay in the daemon log: they can quote CLI output and local paths.
 pub fn review_unavailable_notice(index: u64) -> String {
     format!(
-        "<!-- revue-ai-generated:v1 -->\n## ⚠️ Revue could not review this push\n\nEvery provider in the cascade failed, so the current head of #{index} has **not** been reviewed. The reasons are in the daemon log and on the dashboard. Push again or trigger a review once a provider is back.\n\n<sub>{}</sub>",
+        "<!-- revue-ai-generated:v1 -->\n## ⚠️ Revue could not review this push\n\nThis review attempt on #{index} did **not** complete: every provider in the cascade failed, so it checked nothing. The reasons are in the daemon log and on the dashboard. Push again or trigger a review once a provider is back.\n\n<sub>{}</sub>",
         concat!("Revue v", env!("CARGO_PKG_VERSION")),
     )
 }
@@ -1728,7 +1728,8 @@ mod tests {
         let notice = review_unavailable_notice(42);
         assert!(notice.starts_with("<!-- revue-ai-generated:v1 -->"));
         assert!(notice.contains("#42"));
-        assert!(notice.contains("not** been reviewed"));
+        // Also true for a repeat review of a head that an earlier attempt did review.
+        assert!(notice.contains("attempt on #42 did **not** complete"));
         // A comment that mentions the bot would queue another review.
         assert!(!notice.contains("@revue"));
     }

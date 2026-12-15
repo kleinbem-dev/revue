@@ -209,6 +209,10 @@ mod tests {
             .expect("typed error");
         assert_eq!(failed.0.len(), 2);
         assert!(err.to_string().contains("first: quota exhausted"));
+
+        // Callers may add context on the way up; the server still has to recognise it.
+        let wrapped = err.context("pass 1").context("review failed");
+        assert!(wrapped.downcast_ref::<AllProvidersFailed>().is_some());
     }
 
     #[tokio::test]
