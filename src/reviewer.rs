@@ -443,10 +443,14 @@ pub async fn run_semgrep_pass0(
         Ok(Ok(out)) => out,
         Ok(Err(e)) => {
             if e.kind() == std::io::ErrorKind::NotFound {
-                tracing::warn!(
-                    "semgrep binary '{}' not found in PATH; skipping Pass 0 AST scan",
-                    semgrep_bin
-                );
+                // Every review hits this on a host without semgrep: warn once per process.
+                static WARNED: std::sync::Once = std::sync::Once::new();
+                WARNED.call_once(|| {
+                    tracing::warn!(
+                        "semgrep binary '{}' not found in PATH; skipping Pass 0 AST scans (install semgrep or set review.semgrep: false)",
+                        semgrep_bin
+                    );
+                });
             } else {
                 tracing::warn!("Failed to execute semgrep for Pass 0: {}", e);
             }

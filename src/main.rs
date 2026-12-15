@@ -1,5 +1,6 @@
 use anyhow::Result;
 use clap::{Parser, Subcommand};
+use std::io::IsTerminal;
 use std::path::Path;
 use tracing::info;
 
@@ -118,6 +119,8 @@ async fn main() -> Result<()> {
     // Keep stdout clean for `revue mcp` JSON-RPC frames and `--format json` output.
     tracing_subscriber::fmt()
         .with_writer(std::io::stderr)
+        // No colour codes in the journal or a redirected log.
+        .with_ansi(std::io::stderr().is_terminal())
         .with_env_filter(
             tracing_subscriber::EnvFilter::try_from_default_env()
                 .unwrap_or_else(|_| "revue=info,nix_revue=info,tower_http=info".into()),

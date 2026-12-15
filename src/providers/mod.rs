@@ -1,5 +1,7 @@
 use anyhow::{Result, anyhow};
 use async_trait::async_trait;
+use std::collections::HashSet;
+use std::sync::Mutex;
 use tracing::{info, warn};
 
 pub mod antigravity;
@@ -23,11 +25,25 @@ pub trait Provider: Send + Sync {
 
 pub struct ProviderChain {
     providers: Vec<Box<dyn Provider>>,
+    /// Providers whose call failed. A chain lives for one review, so later passes
+    /// try these last instead of repeating a quota or connection error first.
+    failed: Mutex<HashSet<usize>>,
 }
 
 impl ProviderChain {
     pub fn new(providers: Vec<Box<dyn Provider>>) -> Self {
-        Self { providers }
+        Self {
+            providers,
+            failed: Mutex::new(HashSet::new()),
+        }
+    }
+
+    /// Cascade order for the next call: providers that have not failed, then the failed ones.
+    fn attempt_order(&self) -> Vec<usize> {
+        let failed = self.failed.lock().unwrap_or_else(|e| e.into_inner());
+        let (demoted, healthy): (Vec<usize>, Vec<usize>) =
+            (0..self.providers.len()).partition(|i| failed.contains(i));
+        healthy.into_iter().chain(demoted).collect()
     }
 
     /// Try providers in sequence. If one fails, automatically fall back to the next provider in the chain.
@@ -51,7 +67,8 @@ impl ProviderChain {
 
         let mut errors = Vec::new();
 
-        for provider in &self.providers {
+        for idx in self.attempt_order() {
+            let provider = &self.providers[idx];
             info!("Attempting review with provider: {}", provider.name());
             match provider.complete(prompt).await {
                 Ok(response) => match parse(&response) {
@@ -74,6 +91,10 @@ impl ProviderChain {
                         provider.name(),
                         err
                     );
+                    self.failed
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .insert(idx);
                     errors.push(format!("{}: {}", provider.name(), err));
                 }
             }
@@ -97,6 +118,92 @@ impl ProviderChain {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+
+    /// Fails while `up` is false and counts every call.
+    struct FlakyProvider {
+        name: &'static str,
+        up: Arc<AtomicBool>,
+        calls: Arc<AtomicUsize>,
+    }
+
+    #[async_trait]
+    impl Provider for FlakyProvider {
+        fn name(&self) -> &str {
+            self.name
+        }
+
+        async fn complete(&self, _prompt: &str) -> Result<String> {
+            self.calls.fetch_add(1, Ordering::SeqCst);
+            if self.up.load(Ordering::SeqCst) {
+                Ok(self.name.to_string())
+            } else {
+                Err(anyhow!("quota exhausted"))
+            }
+        }
+    }
+
+    fn flaky(name: &'static str, up: bool) -> (FlakyProvider, Arc<AtomicBool>, Arc<AtomicUsize>) {
+        let up = Arc::new(AtomicBool::new(up));
+        let calls = Arc::new(AtomicUsize::new(0));
+        let provider = FlakyProvider {
+            name,
+            up: up.clone(),
+            calls: calls.clone(),
+        };
+        (provider, up, calls)
+    }
+
+    #[tokio::test]
+    async fn later_passes_do_not_repeat_a_failed_provider_first() {
+        let (first, _, first_calls) = flaky("first", false);
+        let (second, _, second_calls) = flaky("second", true);
+        let chain = ProviderChain::new(vec![Box::new(first), Box::new(second)]);
+
+        for _ in 0..2 {
+            let (_, used) = chain.complete_with_fallback("prompt").await.unwrap();
+            assert_eq!(used, "second");
+        }
+        assert_eq!(first_calls.load(Ordering::SeqCst), 1);
+        assert_eq!(second_calls.load(Ordering::SeqCst), 2);
+    }
+
+    #[tokio::test]
+    async fn a_failed_provider_stays_the_last_resort() {
+        let (first, first_up, first_calls) = flaky("first", false);
+        let (second, second_up, _) = flaky("second", true);
+        let chain = ProviderChain::new(vec![Box::new(first), Box::new(second)]);
+
+        chain.complete_with_fallback("prompt").await.unwrap();
+        first_up.store(true, Ordering::SeqCst);
+        second_up.store(false, Ordering::SeqCst);
+
+        let (_, used) = chain.complete_with_fallback("prompt").await.unwrap();
+        assert_eq!(used, "first");
+        assert_eq!(first_calls.load(Ordering::SeqCst), 2);
+    }
+
+    #[tokio::test]
+    async fn unparseable_output_does_not_demote_a_provider() {
+        let chain = ProviderChain::new(vec![
+            Box::new(StubProvider {
+                name: "chatty",
+                output: "not json",
+            }),
+            Box::new(StubProvider {
+                name: "healthy",
+                output: "{}",
+            }),
+        ]);
+        chain
+            .complete_and_parse_with_fallback("prompt", |s| {
+                serde_json::from_str::<serde_json::Value>(s).map_err(Into::into)
+            })
+            .await
+            .unwrap();
+        assert_eq!(chain.attempt_order(), vec![0, 1]);
+    }
 
     struct StubProvider {
         name: &'static str,

@@ -63,9 +63,9 @@ impl Provider for AntigravityCliProvider {
                 return Err(anyhow!("Gemini quota limit detected: {}", combined.trim()));
             }
             return Err(anyhow!(
-                "Antigravity CLI exited with code {:?}. Stderr: {}",
+                "Antigravity CLI exited with code {:?}: {}",
                 output.status.code(),
-                stderr.trim()
+                cli::failure_detail(&stdout, &stderr)
             ));
         }
 
