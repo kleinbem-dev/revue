@@ -23,6 +23,22 @@ pub trait Provider: Send + Sync {
     async fn release_vram(&self) {}
 }
 
+/// No provider in the cascade produced a usable answer; holds one line per attempt.
+#[derive(Debug)]
+pub struct AllProvidersFailed(pub Vec<String>);
+
+impl std::fmt::Display for AllProvidersFailed {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "All providers in the fallback chain failed:\n{}",
+            self.0.join("\n")
+        )
+    }
+}
+
+impl std::error::Error for AllProvidersFailed {}
+
 pub struct ProviderChain {
     providers: Vec<Box<dyn Provider>>,
     /// Providers whose call failed. A chain lives for one review, so later passes
@@ -100,10 +116,7 @@ impl ProviderChain {
             }
         }
 
-        Err(anyhow!(
-            "All providers in the fallback chain failed:\n{}",
-            errors.join("\n")
-        ))
+        Err(AllProvidersFailed(errors).into())
     }
 
     /// Invokes best-effort VRAM handoff hooks on every provider in the chain.
@@ -182,6 +195,20 @@ mod tests {
         let (_, used) = chain.complete_with_fallback("prompt").await.unwrap();
         assert_eq!(used, "first");
         assert_eq!(first_calls.load(Ordering::SeqCst), 2);
+    }
+
+    #[tokio::test]
+    async fn exhausted_cascade_is_a_typed_error_listing_each_attempt() {
+        let (first, _, _) = flaky("first", false);
+        let (second, _, _) = flaky("second", false);
+        let chain = ProviderChain::new(vec![Box::new(first), Box::new(second)]);
+
+        let err = chain.complete_with_fallback("prompt").await.unwrap_err();
+        let failed = err
+            .downcast_ref::<AllProvidersFailed>()
+            .expect("typed error");
+        assert_eq!(failed.0.len(), 2);
+        assert!(err.to_string().contains("first: quota exhausted"));
     }
 
     #[tokio::test]

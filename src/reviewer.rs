@@ -1397,21 +1397,11 @@ async fn persist_review(
     }
 }
 
-/// Executes end-to-end pull request review with PR intent, ephemeral tree binding, and persistence.
-pub async fn run_pr_review(
-    index: u64,
-    repo_arg: Option<&str>,
-    dry_run: bool,
-    config_path: Option<&str>,
-    db: Option<&crate::db::DbPool>,
-) -> Result<ReviewExecutionResult> {
-    let config = RevueConfig::find_and_load(config_path)?;
-    let repo = repo_arg.ok_or_else(|| anyhow!("--repo is required for PR review"))?;
-
-    let is_forgejo = is_forgejo_target(&config, repo);
+/// The forge client for `repo`, with its token from config or environment.
+fn build_forge(config: &RevueConfig, repo: &str) -> Result<Box<dyn Forge>> {
     let forge_type = config.forge.r#type.trim().to_ascii_lowercase();
 
-    let forge: Box<dyn Forge> = if is_forgejo {
+    if is_forgejo_target(config, repo) {
         let token = config
             .forge
             .forgejo_token
@@ -1424,7 +1414,10 @@ pub async fn run_pr_review(
                     None
                 }
             });
-        Box::new(ForgejoClient::new(config.forge.url.clone(), token)?)
+        Ok(Box::new(ForgejoClient::new(
+            config.forge.url.clone(),
+            token,
+        )?))
     } else {
         let token = config
             .forge
@@ -1438,8 +1431,45 @@ pub async fn run_pr_review(
                     None
                 }
             });
-        Box::new(GitHubClient::new(token)?)
-    };
+        Ok(Box::new(GitHubClient::new(token)?))
+    }
+}
+
+/// Body of the note a PR gets when no provider could review a push.
+/// Provider errors stay in the daemon log: they can quote CLI output and local paths.
+pub fn review_unavailable_notice(index: u64) -> String {
+    format!(
+        "<!-- revue-ai-generated:v1 -->\n## ⚠️ Revue could not review this push\n\nEvery provider in the cascade failed, so the current head of #{index} has **not** been reviewed. The reasons are in the daemon log and on the dashboard. Push again or trigger a review once a provider is back.\n\n<sub>{}</sub>",
+        concat!("Revue v", env!("CARGO_PKG_VERSION")),
+    )
+}
+
+/// Tells the PR that a review did not happen, so a provider outage is not mistaken for a clean review.
+pub async fn post_review_unavailable_notice(
+    index: u64,
+    repo: &str,
+    config_path: Option<&str>,
+) -> Result<()> {
+    let config = RevueConfig::find_and_load(config_path)?;
+    let forge = build_forge(&config, repo)?;
+    forge
+        .post_review(repo, index, &review_unavailable_notice(index), &[])
+        .await
+}
+
+/// Executes end-to-end pull request review with PR intent, ephemeral tree binding, and persistence.
+pub async fn run_pr_review(
+    index: u64,
+    repo_arg: Option<&str>,
+    dry_run: bool,
+    config_path: Option<&str>,
+    db: Option<&crate::db::DbPool>,
+) -> Result<ReviewExecutionResult> {
+    let config = RevueConfig::find_and_load(config_path)?;
+    let repo = repo_arg.ok_or_else(|| anyhow!("--repo is required for PR review"))?;
+
+    let is_forgejo = is_forgejo_target(&config, repo);
+    let forge = build_forge(&config, repo)?;
 
     info!("Fetching PR #{} metadata and intent for {}", index, repo);
     let mut metadata = forge
@@ -1691,6 +1721,16 @@ mod tests {
         assert_eq!(output.issues[0].line, 42);
         assert_eq!(output.issues[0].severity, "bug");
         assert!(output.issues[0].suggestion.is_some());
+    }
+
+    #[test]
+    fn unavailable_notice_is_marked_and_does_not_summon_revue() {
+        let notice = review_unavailable_notice(42);
+        assert!(notice.starts_with("<!-- revue-ai-generated:v1 -->"));
+        assert!(notice.contains("#42"));
+        assert!(notice.contains("not** been reviewed"));
+        // A comment that mentions the bot would queue another review.
+        assert!(!notice.contains("@revue"));
     }
 
     #[test]
