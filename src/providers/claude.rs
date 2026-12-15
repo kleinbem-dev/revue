@@ -62,9 +62,9 @@ impl Provider for ClaudeCliProvider {
                 return Err(anyhow!("Claude usage limit detected: {}", combined.trim()));
             }
             return Err(anyhow!(
-                "Claude CLI exited with code {:?}. Stderr: {}",
+                "Claude CLI exited with code {:?}: {}",
                 output.status.code(),
-                stderr.trim()
+                cli::failure_detail(&stdout, &stderr)
             ));
         }
 
@@ -75,6 +75,30 @@ impl Provider for ClaudeCliProvider {
 #[cfg(test)]
 mod tests {
     use super::ARGS;
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_failed_run_reports_the_reason_from_stdout() {
+        use super::{ClaudeCliProvider, Provider, cli};
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = cli::EmptyDir::new("revue-claude-test").unwrap();
+        let fake_bin = dir.path().join("fake-claude.sh");
+        std::fs::write(
+            &fake_bin,
+            "#!/bin/sh\necho 'Warning: this sign-in ends soon.' >&2\necho 'Invalid API key - please run /login'\nexit 1\n",
+        )
+        .unwrap();
+        std::fs::set_permissions(&fake_bin, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+        let provider = ClaudeCliProvider {
+            bin_path: fake_bin.to_string_lossy().to_string(),
+            model: None,
+        };
+        let err = provider.complete("review").await.unwrap_err().to_string();
+        assert!(err.contains("Invalid API key"), "{err}");
+        assert!(err.contains("sign-in ends soon"), "{err}");
+    }
 
     #[test]
     fn claude_runs_without_tools_mcp_or_user_settings() {

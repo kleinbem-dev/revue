@@ -121,6 +121,28 @@ pub async fn run(
     }
 }
 
+/// What a failed CLI printed, from both streams: `claude -p` and the antigravity CLI
+/// report the reason on stdout and use stderr for unrelated warnings.
+pub fn failure_detail(stdout: &str, stderr: &str) -> String {
+    const MAX_CHARS: usize = 600;
+    let tail = |s: &str| {
+        let s = s.trim();
+        let skip = s.chars().count().saturating_sub(MAX_CHARS);
+        let cut = s.char_indices().nth(skip).map_or(s.len(), |(i, _)| i);
+        if skip > 0 {
+            format!("...{}", &s[cut..])
+        } else {
+            s.to_string()
+        }
+    };
+    match (tail(stdout), tail(stderr)) {
+        (out, err) if out.is_empty() && err.is_empty() => "no output".to_string(),
+        (out, err) if err.is_empty() => format!("stdout: {out}"),
+        (out, err) if out.is_empty() => format!("stderr: {err}"),
+        (out, err) => format!("stdout: {out} | stderr: {err}"),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

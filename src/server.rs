@@ -960,6 +960,22 @@ async fn spawn_review_job(
                         };
                         let _ = db.record_review(&rec).await;
                     }
+                    // A published review that never ran must not look like a clean one.
+                    if cur_publish
+                        && e.downcast_ref::<crate::providers::AllProvidersFailed>()
+                            .is_some()
+                        && let Err(post_err) = crate::reviewer::post_review_unavailable_notice(
+                            pr,
+                            &repo,
+                            state.config_path.as_deref(),
+                        )
+                        .await
+                    {
+                        warn!(
+                            "Could not post the review-unavailable notice on {} #{}: {}",
+                            repo, pr, post_err
+                        );
+                    }
                     let mut reviews = state.reviews.write().await;
                     if let Some(r) = reviews.iter_mut().find(|r| r.id == review_id) {
                         r.status = "failed".to_string();
