@@ -189,7 +189,7 @@ fn get_skills_block(diff: &ParsedDiff, config: &RevueConfig) -> String {
     let matching_skills = crate::skills::find_matching_skills(
         skills_dir.as_deref(),
         &changed_files,
-        config.review.skills.as_deref(),
+        &config.review.skills,
     );
     crate::skills::format_skills_for_prompt(&matching_skills, config.review.max_skills_chars)
 }

@@ -86,7 +86,6 @@ pub fn load_skill_from_dir(dir: &Path) -> Option<LoadedSkill> {
 
     let dir_name = dir.file_name()?.to_string_lossy().to_string();
     let (name, description, body) = parse_frontmatter(&content, &dir_name);
-    let triggers = default_triggers_for_skill(&name);
 
     // Limit body to top 150 lines so context window remains fast and crisp
     let trimmed_body: String = body.lines().take(150).collect::<Vec<_>>().join("\n");
@@ -95,7 +94,7 @@ pub fn load_skill_from_dir(dir: &Path) -> Option<LoadedSkill> {
         name,
         description,
         instructions: trimmed_body,
-        triggers,
+        triggers: Vec::new(),
     })
 }
 
@@ -134,59 +133,6 @@ fn parse_frontmatter(content: &str, fallback_name: &str) -> (String, String, Str
     (name, description, body_lines.join("\n"))
 }
 
-/// Match patterns / extensions associated with known fleet skills
-fn default_triggers_for_skill(skill_name: &str) -> Vec<String> {
-    match skill_name {
-        "svelte-core-bestpractices" | "svelte-code-writer" => vec![
-            ".svelte".to_string(),
-            ".svelte.ts".to_string(),
-            ".svelte.js".to_string(),
-        ],
-        "kleinbem-fleet" => vec![
-            ".nix".to_string(),
-            "flake.lock".to_string(),
-            "justfile".to_string(),
-            "hosts/".to_string(),
-            "modules/".to_string(),
-        ],
-        "home-assistant-best-practices" => vec![
-            "hass".to_string(),
-            "home-assistant".to_string(),
-            "automations.yaml".to_string(),
-            "scripts.yaml".to_string(),
-        ],
-        "jj-workflow" => vec![".jj".to_string(), "workspaces".to_string()],
-        "agent-ops" => vec!["justfile".to_string(), ".github/workflows/".to_string()],
-        "nixpkgs-packaging" | "nixos-org" | "nixpkgs-contributing" => vec![
-            "pkgs/".to_string(),
-            "package.nix".to_string(),
-            "default.nix".to_string(),
-        ],
-        "mesh-llm-contributing" => {
-            vec!["mesh".to_string(), "cuda".to_string(), "llama".to_string()]
-        }
-        _ => vec![skill_name.to_string()],
-    }
-}
-
-/// Check if a skill should be activated for the given modified files
-pub fn is_skill_triggered(skill: &LoadedSkill, changed_files: &[String]) -> bool {
-    for trigger in &skill.triggers {
-        for file in changed_files {
-            let lower_file = file.to_lowercase();
-            let lower_trigger = trigger.to_lowercase();
-
-            if lower_trigger.starts_with('.') && lower_file.ends_with(&lower_trigger) {
-                return true;
-            }
-            if lower_file.contains(&lower_trigger) {
-                return true;
-            }
-        }
-    }
-    false
-}
-
 /// A rule names one directory directly under the skills directory.
 fn is_plain_dir_name(name: &str) -> bool {
     !name.is_empty() && name != "." && name != ".." && !name.contains(['/', '\\'])
@@ -207,72 +153,43 @@ fn rule_matches(rule: &SkillRule, changed_files: &[String]) -> bool {
     )
 }
 
-/// Find all matching skills for a review's changed files.
-///
-/// With `rules` (`review.skills`) only the listed skills load, in that order, each when a
-/// changed file matches one of its globs. Without, skill names are matched against the paths.
+/// Skills for a review: each `review.skills` rule whose globs match a changed file, in
+/// configured order. Nothing loads without a rule, whatever the skills directory holds.
 pub fn find_matching_skills(
     skills_dir: Option<&Path>,
     changed_files: &[String],
-    rules: Option<&[SkillRule]>,
+    rules: &[SkillRule],
 ) -> Vec<LoadedSkill> {
-    let dir = match skills_dir {
-        Some(d) => d,
-        None => return Vec::new(),
+    let Some(dir) = skills_dir else {
+        return Vec::new();
     };
 
-    if let Some(rules) = rules {
-        return rules
-            .iter()
-            .filter(|rule| {
-                let plain = is_plain_dir_name(&rule.name);
-                if !plain {
-                    warn!("Ignoring skill rule with invalid name '{}'", rule.name);
-                }
-                plain && rule_matches(rule, changed_files)
+    rules
+        .iter()
+        .filter(|rule| {
+            let plain = is_plain_dir_name(&rule.name);
+            if !plain {
+                warn!("Ignoring skill rule with invalid name '{}'", rule.name);
+            }
+            plain && rule_matches(rule, changed_files)
+        })
+        .filter_map(|rule| {
+            let skill = load_skill_from_dir(&dir.join(&rule.name));
+            if skill.is_none() {
+                warn!("Skill '{}' has no SKILL.md in {:?}", rule.name, dir);
+            }
+            skill.map(|mut s| {
+                debug!("Activating skill: {}", s.name);
+                s.triggers = rule.paths.clone();
+                s
             })
-            .filter_map(|rule| {
-                let skill = load_skill_from_dir(&dir.join(&rule.name));
-                if skill.is_none() {
-                    warn!("Skill '{}' has no SKILL.md in {:?}", rule.name, dir);
-                }
-                skill.map(|mut s| {
-                    s.triggers = rule.paths.clone();
-                    s
-                })
-            })
-            .collect();
-    }
-
-    let entries = match std::fs::read_dir(dir) {
-        Ok(e) => e,
-        Err(_) => return Vec::new(),
-    };
-
-    let mut matched = Vec::new();
-
-    for entry in entries.flatten() {
-        let path = entry.path();
-        if path.is_dir()
-            && let Some(skill) = load_skill_from_dir(&path)
-            && is_skill_triggered(&skill, changed_files)
-        {
-            debug!("Activating fleet skill: {}", skill.name);
-            matched.push(skill);
-        }
-    }
-
-    // Directory order differs between runs; the size cap must drop the same skills every time.
-    matched.sort_by(|a, b| a.name.cmp(&b.name));
-    matched
+        })
+        .collect()
 }
 
 /// List all available skills in the skills directory (for Web API / UI inspection).
-/// With `rules`, a skill's triggers are its configured globs, and unlisted skills have none.
-pub fn list_all_skills(
-    skills_dir: Option<&Path>,
-    rules: Option<&[SkillRule]>,
-) -> Vec<SkillSummary> {
+/// A skill's triggers are its configured globs; skills without a rule have none and never load.
+pub fn list_all_skills(skills_dir: Option<&Path>, rules: &[SkillRule]) -> Vec<SkillSummary> {
     let dir = match skills_dir {
         Some(d) => d,
         None => return Vec::new(),
@@ -295,14 +212,11 @@ pub fn list_all_skills(
                 .and_then(|n| n.to_str())
                 .unwrap_or(&skill.name)
                 .to_string();
-            let triggers = match rules {
-                Some(rules) => rules
-                    .iter()
-                    .find(|r| r.name == id)
-                    .map(|r| r.paths.clone())
-                    .unwrap_or_default(),
-                None => skill.triggers,
-            };
+            let triggers = rules
+                .iter()
+                .find(|r| r.name == id)
+                .map(|r| r.paths.clone())
+                .unwrap_or_default();
             skills.push(SkillSummary {
                 id,
                 name: skill.name,
@@ -352,7 +266,7 @@ pub fn format_skills_for_prompt(skills: &[LoadedSkill], max_chars: usize) -> Str
     }
 
     format!(
-        "\nFLEET DOMAIN SKILLS & INVARIANTS (Enforce strictly):\n\
+        "\nDOMAIN SKILLS & INVARIANTS (Enforce strictly):\n\
          The following official team guidelines apply to the files modified in this review:\n\n{body}"
     )
 }
@@ -360,35 +274,6 @@ pub fn format_skills_for_prompt(skills: &[LoadedSkill], max_chars: usize) -> Str
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn test_svelte_skill_trigger() {
-        let skill = LoadedSkill {
-            name: "svelte-core-bestpractices".to_string(),
-            description: "test".to_string(),
-            instructions: "test".to_string(),
-            triggers: vec![".svelte".to_string(), ".svelte.ts".to_string()],
-        };
-
-        let files = vec!["web/src/routes/+page.svelte".to_string()];
-        assert!(is_skill_triggered(&skill, &files));
-
-        let rust_files = vec!["src/main.rs".to_string()];
-        assert!(!is_skill_triggered(&skill, &rust_files));
-    }
-
-    #[test]
-    fn test_nix_skill_trigger() {
-        let skill = LoadedSkill {
-            name: "kleinbem-fleet".to_string(),
-            description: "test".to_string(),
-            instructions: "test".to_string(),
-            triggers: vec![".nix".to_string(), "flake.lock".to_string()],
-        };
-
-        let files = vec!["hosts/nixos-nvme/default.nix".to_string()];
-        assert!(is_skill_triggered(&skill, &files));
-    }
 
     fn skill(name: &str, instructions: &str) -> LoadedSkill {
         LoadedSkill {
@@ -439,28 +324,32 @@ mod tests {
     }
 
     #[test]
-    fn configured_rules_replace_name_matching() {
+    fn only_configured_rules_load_skills() {
         let dir = skills_dir("rules", &["nix-style", "omarchy", "rust-style"]);
         let files = vec![
             "users/martin/omarchy.nix".to_string(),
             "flake.nix".to_string(),
         ];
 
-        // Without rules a skill loads because its name appears in a path.
-        let by_name = find_matching_skills(Some(&dir), &files, None);
-        assert_eq!(by_name.len(), 1);
-        assert_eq!(by_name[0].name, "omarchy");
+        // A skill whose name appears in a path does not load on its own.
+        assert!(find_matching_skills(Some(&dir), &files, &[]).is_empty());
 
         let rules = [
             rule("rust-style", &["**/*.rs"]),
             rule("nix-style", &["**/*.nix"]),
+            rule("missing", &["**"]),
         ];
-        let by_rule = find_matching_skills(Some(&dir), &files, Some(&rules));
-        assert_eq!(by_rule.len(), 1);
-        assert_eq!(by_rule[0].name, "nix-style");
-        assert_eq!(by_rule[0].triggers, vec!["**/*.nix".to_string()]);
+        let matched = find_matching_skills(Some(&dir), &files, &rules);
+        assert_eq!(matched.len(), 1);
+        assert_eq!(matched[0].name, "nix-style");
+        assert_eq!(matched[0].triggers, vec!["**/*.nix".to_string()]);
 
-        assert!(find_matching_skills(Some(&dir), &files, Some(&[])).is_empty());
+        // `**/` also covers files at the repository root.
+        let root_only = vec!["flake.nix".to_string()];
+        assert_eq!(
+            find_matching_skills(Some(&dir), &root_only, &rules).len(),
+            1
+        );
         let _ = std::fs::remove_dir_all(dir);
     }
 
@@ -473,7 +362,7 @@ mod tests {
         for name in ["..", ".", "", "inner/..", "../inner"] {
             let rules = [rule(name, &["**"])];
             assert!(
-                find_matching_skills(Some(&dir.join("inner")), &files, Some(&rules)).is_empty(),
+                find_matching_skills(Some(&dir.join("inner")), &files, &rules).is_empty(),
                 "rule name {name:?} must be rejected"
             );
         }
@@ -484,7 +373,7 @@ mod tests {
     fn listing_shows_configured_globs_as_triggers() {
         let dir = skills_dir("list", &["nix-style", "other"]);
         let rules = [rule("nix-style", &["**/*.nix"])];
-        let listed = list_all_skills(Some(&dir), Some(&rules));
+        let listed = list_all_skills(Some(&dir), &rules);
         assert_eq!(listed.len(), 2);
         assert_eq!(listed[0].id, "nix-style");
         assert_eq!(listed[0].triggers, vec!["**/*.nix".to_string()]);

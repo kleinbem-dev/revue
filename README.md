@@ -259,7 +259,7 @@ review:
     - "target/**"
 
   # Agent skills (SKILL.md directories) added to the prompt when a changed file matches.
-  # Without `skills`, a skill loads when its name appears in a changed path.
+  # Only skills listed here are used, whatever else the skills directory holds.
   # skills_dir: "/etc/revue/skills"
   # skills:
   #   - name: svelte-core-bestpractices
@@ -275,10 +275,7 @@ review:
 
     - path: "**/*.nix"
       instructions: |
-        NixOS fleet checks:
-        - Ensure sops secrets are gated by their feature enable option.
-        - Host /var is tmpfs: check for missing persistence entries.
-        - No plaintext secrets.
+        No plaintext secrets: anything in the Nix store is world-readable.
 
     - path: "**/*.rs"
       instructions: |

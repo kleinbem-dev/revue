@@ -739,8 +739,7 @@ async fn get_available_skills(
 
     let cfg = RevueConfig::find_and_load(state.config_path.as_deref()).unwrap_or_default();
     let skills_dir = crate::skills::find_skills_dir(cfg.review.skills_dir.as_deref());
-    let skills =
-        crate::skills::list_all_skills(skills_dir.as_deref(), cfg.review.skills.as_deref());
+    let skills = crate::skills::list_all_skills(skills_dir.as_deref(), &cfg.review.skills);
     let display_dir = skills_dir.as_ref().map(|dir| {
         if let Ok(home) = std::env::var("HOME")
             && !home.is_empty()
