@@ -122,7 +122,7 @@ Add to your NixOS configuration:
     nixosConfigurations.my-host = nixpkgs.lib.nixosSystem {
       modules = [
         revue.nixosModules.default
-        {
+        ({ pkgs, ... }: {
           services.revue = {
             enable = true;
             listen = "0.0.0.0:8383";
@@ -135,7 +135,7 @@ Add to your NixOS configuration:
             };
             extraPackages = [ pkgs.semgrep ]; # Optional: Pass 0 scan, provider CLIs
           };
-        }
+        })
       ];
     };
   };
