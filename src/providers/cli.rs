@@ -135,15 +135,34 @@ const CHECKOUT_MARKERS: &[&str] = &[
     "CLAUDE.md",
     "CLAUDE.local.md",
     "GEMINI.md",
-    ".agents",
-    ".claude",
 ];
+// Global CLI config lives in $HOME/.claude and $HOME/.agents, which would
+// otherwise flag a temp dir under $HOME (e.g. Windows %USERPROFILE%\AppData\Local\Temp).
+const USER_CONFIG_MARKERS: &[&str] = &[".agents", ".claude"];
+
+fn home_dir() -> Option<PathBuf> {
+    #[cfg(windows)]
+    let raw = std::env::var_os("USERPROFILE").or_else(|| std::env::var_os("HOME"));
+    #[cfg(not(windows))]
+    let raw = std::env::var_os("HOME");
+    raw.filter(|v| !v.is_empty()).map(PathBuf::from)
+}
 
 fn is_inside_checkout(dir: &std::path::Path) -> bool {
+    is_inside_checkout_with_home(dir, home_dir().as_deref())
+}
+
+fn is_inside_checkout_with_home(dir: &std::path::Path, home: Option<&std::path::Path>) -> bool {
     let resolved = dir.canonicalize().unwrap_or_else(|_| dir.to_path_buf());
-    resolved
-        .ancestors()
-        .any(|ancestor| CHECKOUT_MARKERS.iter().any(|m| ancestor.join(m).exists()))
+    let resolved_home = home.map(|h| h.canonicalize().unwrap_or_else(|_| h.to_path_buf()));
+    resolved.ancestors().any(|ancestor| {
+        let is_home = resolved_home.as_deref() == Some(ancestor);
+        CHECKOUT_MARKERS.iter().any(|m| ancestor.join(m).exists())
+            || (!is_home
+                && USER_CONFIG_MARKERS
+                    .iter()
+                    .any(|m| ancestor.join(m).exists()))
+    })
 }
 
 /// An empty directory, removed on drop, so a CLI finds no project files or settings.
@@ -360,6 +379,23 @@ mod tests {
             .expect("should reject checkout temp_dir without fallbacks")
             .to_string();
         assert!(err.contains("inside a checkout"), "{err}");
+    }
+
+    #[test]
+    fn user_config_markers_in_home_do_not_block_temp_dir() {
+        let outer = EmptyDir::new("revue-home-test").unwrap();
+        let fake_home = outer.path().join("home");
+        let home_tmp = fake_home.join("AppData/Local/Temp");
+        let nested_project = fake_home.join("project");
+        let nested_tmp = nested_project.join("tmp");
+        std::fs::create_dir_all(fake_home.join(".claude")).unwrap();
+        std::fs::create_dir_all(fake_home.join(".agents")).unwrap();
+        std::fs::create_dir_all(&home_tmp).unwrap();
+        std::fs::create_dir_all(nested_project.join(".claude")).unwrap();
+        std::fs::create_dir_all(&nested_tmp).unwrap();
+
+        assert!(!is_inside_checkout_with_home(&home_tmp, Some(&fake_home)));
+        assert!(is_inside_checkout_with_home(&nested_tmp, Some(&fake_home)));
     }
 
     #[test]
