@@ -23,7 +23,7 @@ RUN target="$(rustc -vV | sed -n 's|host: ||p')" \
     && cargo build --release --target "$target" \
     && cp "target/$target/release/revue" /usr/local/bin/revue
 
-FROM alpine:3.24
+FROM alpine:3.25
 
 RUN apk add --no-cache ca-certificates git bash openssl sqlite-libs \
     && addgroup -S -g 10001 revue \
