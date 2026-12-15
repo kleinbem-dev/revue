@@ -186,9 +186,12 @@ fn format_diff_and_context(diff: &ParsedDiff, max_tokens: usize) -> String {
 fn get_skills_block(diff: &ParsedDiff, config: &RevueConfig) -> String {
     let changed_files: Vec<String> = diff.files.iter().map(|f| f.new_path.clone()).collect();
     let skills_dir = crate::skills::find_skills_dir(config.review.skills_dir.as_deref());
-    let matching_skills =
-        crate::skills::find_matching_skills(skills_dir.as_deref(), &changed_files);
-    crate::skills::format_skills_for_prompt(&matching_skills)
+    let matching_skills = crate::skills::find_matching_skills(
+        skills_dir.as_deref(),
+        &changed_files,
+        config.review.skills.as_deref(),
+    );
+    crate::skills::format_skills_for_prompt(&matching_skills, config.review.max_skills_chars)
 }
 
 #[derive(Debug, Deserialize)]

@@ -62,6 +62,50 @@
                 touch "$out"
               '';
         }
+        // lib.optionalAttrs pkgs.stdenv.hostPlatform.isLinux {
+          # The module renders `settings` to a file the daemon is started with.
+          module-settings =
+            let
+              machine = lib.nixosSystem {
+                inherit (pkgs.stdenv.hostPlatform) system;
+                modules = [
+                  self.nixosModules.default
+                  {
+                    system.stateVersion = lib.trivial.release;
+                    services.revue = {
+                      enable = true;
+                      # Any program will do: the unit is only rendered, and this keeps revue out of the closure.
+                      package = pkgs.hello;
+                      extraPackages = [ pkgs.jq ];
+                      settings = {
+                        providers.cascade = [ "claude" ];
+                        review.skills = [
+                          {
+                            name = "nix-style";
+                            paths = [ "**/*.nix" ];
+                          }
+                        ];
+                      };
+                    };
+                  }
+                ];
+              };
+              unit = machine.config.systemd.services.revue;
+            in
+            pkgs.runCommand "revue-module-settings"
+              {
+                execStart = unit.serviceConfig.ExecStart;
+                unitPath = lib.makeBinPath (lib.filter lib.isDerivation unit.path);
+              }
+              ''
+                config="$(grep -o '/nix/store/[^ ]*-revue\.yaml' <<<"$execStart")"
+                grep -q 'cascade' "$config"
+                grep -q 'nix-style' "$config"
+                grep -q -- "--config $config daemon" <<<"$execStart"
+                grep -q '${lib.getBin pkgs.jq}/bin' <<<"$unitPath"
+                touch "$out"
+              '';
+        }
       );
 
       devShells = forAllSystems (pkgs: {

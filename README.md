@@ -128,6 +128,12 @@ Add to your NixOS configuration:
             listen = "0.0.0.0:8383";
             user = "alice"; # Optional: access user-level CLI credentials (~/.gemini or ~/.config)
             environmentFile = "/run/secrets/revue.env"; # REVUE_WEBHOOK_SECRET, FORGEJO_TOKEN, REVUE_API_KEY, etc.
+            # The daemon's .revue.yaml, written to the Nix store (no secrets here).
+            settings = {
+              providers.cascade = [ "claude" "ollama" ];
+              review.min_severity = "error";
+            };
+            extraPackages = [ pkgs.semgrep ]; # Optional: Pass 0 scan, provider CLIs
           };
         }
       ];
@@ -135,6 +141,8 @@ Add to your NixOS configuration:
   };
 }
 ```
+
+Without `settings` or `configFile` the daemon runs on its built-in defaults: it does not read a `.revue.yaml` from the repositories it reviews.
 
 With `user` set, `revue` stores state in `<user-home>/.local/share/revue` (resolved from `users.users.<user>.home`), and persisting it is up to the host. On an impermanence host with an ephemeral `/home`, persist `.local/share/revue` for that user. Without `user`, the module runs with `DynamicUser = true` and persists `/var/lib/private/revue` automatically when `environment.persistence` is present.
 
@@ -249,6 +257,14 @@ review:
     - "**/package-lock.json"
     - "dist/**"
     - "target/**"
+
+  # Agent skills (SKILL.md directories) added to the prompt when a changed file matches.
+  # Without `skills`, a skill loads when its name appears in a changed path.
+  # skills_dir: "/etc/revue/skills"
+  # skills:
+  #   - name: svelte-core-bestpractices
+  #     paths: ["**/*.svelte"]
+  # max_skills_chars: 16000  # all skill text in one prompt; skills that don't fit are left out
 
   # Path-specific domain rules
   rules:
