@@ -10,6 +10,10 @@ let
   cfg = if config.services.revue.enable then config.services.revue else config.services.nix-revue;
   enabled = config.services.revue.enable || config.services.nix-revue.enable;
 
+  settingsFormat = pkgs.formats.yaml { };
+  configPath =
+    if cfg.settings != null then settingsFormat.generate "revue.yaml" cfg.settings else cfg.configFile;
+
   userHome =
     if cfg.user != null && lib.hasAttr cfg.user config.users.users then
       config.users.users.${cfg.user}.home
@@ -59,7 +63,34 @@ let
       type = lib.types.nullOr lib.types.path;
       default = null;
       example = "/etc/revue/config.yaml";
-      description = "Path to the .revue.yaml configuration file. If null, searches repository root or uses built-in defaults.";
+      description = "Path to the .revue.yaml configuration file. If null and `settings` is unset, the daemon uses its built-in defaults.";
+    };
+
+    settings = lib.mkOption {
+      type = lib.types.nullOr settingsFormat.type;
+      default = null;
+      example = lib.literalExpression ''
+        {
+          providers.cascade = [ "claude" "ollama" ];
+          review = {
+            min_severity = "error";
+            skills = [
+              {
+                name = "nix-style";
+                paths = [ "**/*.nix" ];
+              }
+            ];
+          };
+        }
+      '';
+      description = "Daemon configuration with the keys of `.revue.yaml`, written to the Nix store. The store is world-readable: keep tokens and secrets in `environmentFile`. Cannot be combined with `configFile`.";
+    };
+
+    extraPackages = lib.mkOption {
+      type = lib.types.listOf lib.types.package;
+      default = [ ];
+      example = lib.literalExpression "[ pkgs.semgrep ]";
+      description = "Extra packages on the daemon's PATH, such as semgrep for the Pass 0 scan or a provider CLI.";
     };
 
     environmentFile = lib.mkOption {
@@ -123,6 +154,10 @@ in
             assertion = !(config.services.revue.enable && config.services.nix-revue.enable);
             message = "Cannot enable both services.revue and services.nix-revue.";
           }
+          {
+            assertion = cfg.settings == null || cfg.configFile == null;
+            message = "services.revue: set either settings or configFile, not both.";
+          }
         ];
 
         systemd.tmpfiles.settings."10-revue" =
@@ -157,6 +192,7 @@ in
             pkgs.bash
             pkgs.openssl
           ]
+          ++ cfg.extraPackages
           ++ lib.optionals (cfg.user != null) [
             "/etc/profiles/per-user/${cfg.user}"
             "/run/current-system/sw"
@@ -165,9 +201,9 @@ in
           serviceConfig = {
             ExecStart = lib.escapeShellArgs (
               [ (lib.getExe cfg.package) ]
-              ++ lib.optionals (cfg.configFile != null) [
+              ++ lib.optionals (configPath != null) [
                 "--config"
-                (toString cfg.configFile)
+                (toString configPath)
               ]
               ++ [
                 "daemon"

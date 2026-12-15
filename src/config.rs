@@ -228,6 +228,13 @@ pub struct ReviewSection {
     pub ignore: Vec<String>,
     #[serde(default)]
     pub skills_dir: Option<String>,
+    /// Skills to load from the skills directory, each with the path globs that
+    /// activate it. No skill is added to a prompt without a rule here.
+    #[serde(default)]
+    pub skills: Vec<SkillRule>,
+    /// Upper bound for all skill text in one prompt; skills that no longer fit are left out.
+    #[serde(default = "default_max_skills_chars")]
+    pub max_skills_chars: usize,
     #[serde(default)]
     pub rules: Vec<PathRule>,
 }
@@ -248,8 +255,20 @@ fn default_max_diff_tokens() -> usize {
     24_000
 }
 
+fn default_max_skills_chars() -> usize {
+    16_000
+}
+
 fn default_true() -> bool {
     true
+}
+
+/// One skill directory name and the changed-path globs it applies to.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SkillRule {
+    pub name: String,
+    #[serde(default)]
+    pub paths: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -276,6 +295,8 @@ impl Default for ReviewSection {
             ],
             rules: Vec::new(),
             skills_dir: None,
+            skills: Vec::new(),
+            max_skills_chars: default_max_skills_chars(),
         }
     }
 }
@@ -319,7 +340,7 @@ impl RevueConfig {
             }
         }
 
-        debug!("No configuration file found. Using default fleet settings.");
+        debug!("No configuration file found. Using built-in defaults.");
         Ok(Self::default())
     }
 
@@ -480,6 +501,15 @@ review:
     - "dist/**"
     - "target/**"
 
+  # Agent skills (SKILL.md directories) to add to the prompt when a changed file
+  # matches. Only skills listed here are used.
+  # skills_dir: "/etc/revue/skills"
+  # skills:
+  #   - name: svelte-core-bestpractices
+  #     paths: ["**/*.svelte"]
+  # Upper bound for all skill text in one prompt
+  # max_skills_chars: 16000
+
   # Path-specific rules and domain instructions
   rules:
     - path: "**"
@@ -489,10 +519,7 @@ review:
 
     - path: "**/*.nix"
       instructions: |
-        NixOS checks:
-        - Ensure sops secrets are gated by their feature enable option.
-        - Host /var is tmpfs: check for missing persistence entries.
-        - No plaintext secrets.
+        No plaintext secrets: anything in the Nix store is world-readable.
 
     - path: "**/*.rs"
       instructions: |
@@ -522,6 +549,23 @@ mod tests {
         assert_eq!(config.providers.cascade[1], "mesh-llm");
         assert!(config.review.semgrep);
         assert!(config.review.ignore.contains(&"**/flake.lock".to_string()));
+    }
+
+    #[test]
+    fn test_skill_rules_parse_and_default_to_none() {
+        let cfg: RevueConfig = serde_saphyr::from_str(
+            "review:\n  max_skills_chars: 500\n  skills:\n    - name: nix-style\n      paths: [\"**/*.nix\"]\n",
+        )
+        .unwrap();
+        let rules = cfg.review.skills;
+        assert_eq!(rules.len(), 1);
+        assert_eq!(rules[0].name, "nix-style");
+        assert_eq!(rules[0].paths, vec!["**/*.nix".to_string()]);
+        assert_eq!(cfg.review.max_skills_chars, 500);
+
+        let unset: RevueConfig = serde_saphyr::from_str("version: 1\n").unwrap();
+        assert!(unset.review.skills.is_empty());
+        assert_eq!(unset.review.max_skills_chars, 16_000);
     }
 
     #[test]

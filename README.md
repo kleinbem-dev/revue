@@ -122,19 +122,27 @@ Add to your NixOS configuration:
     nixosConfigurations.my-host = nixpkgs.lib.nixosSystem {
       modules = [
         revue.nixosModules.default
-        {
+        ({ pkgs, ... }: {
           services.revue = {
             enable = true;
             listen = "0.0.0.0:8383";
             user = "alice"; # Optional: access user-level CLI credentials (~/.gemini or ~/.config)
             environmentFile = "/run/secrets/revue.env"; # REVUE_WEBHOOK_SECRET, FORGEJO_TOKEN, REVUE_API_KEY, etc.
+            # The daemon's .revue.yaml, written to the Nix store (no secrets here).
+            settings = {
+              providers.cascade = [ "claude" "ollama" ];
+              review.min_severity = "error";
+            };
+            extraPackages = [ pkgs.semgrep ]; # Optional: Pass 0 scan, provider CLIs
           };
-        }
+        })
       ];
     };
   };
 }
 ```
+
+Without `settings` or `configFile` the daemon runs on its built-in defaults: it does not read a `.revue.yaml` from the repositories it reviews.
 
 With `user` set, `revue` stores state in `<user-home>/.local/share/revue` (resolved from `users.users.<user>.home`), and persisting it is up to the host. On an impermanence host with an ephemeral `/home`, persist `.local/share/revue` for that user. Without `user`, the module runs with `DynamicUser = true` and persists `/var/lib/private/revue` automatically when `environment.persistence` is present.
 
@@ -250,6 +258,14 @@ review:
     - "dist/**"
     - "target/**"
 
+  # Agent skills (SKILL.md directories) added to the prompt when a changed file matches.
+  # Only skills listed here are used, whatever else the skills directory holds.
+  # skills_dir: "/etc/revue/skills"
+  # skills:
+  #   - name: svelte-core-bestpractices
+  #     paths: ["**/*.svelte"]
+  # max_skills_chars: 16000  # all skill text in one prompt; skills that don't fit are left out
+
   # Path-specific domain rules
   rules:
     - path: "**"
@@ -259,10 +275,7 @@ review:
 
     - path: "**/*.nix"
       instructions: |
-        NixOS fleet checks:
-        - Ensure sops secrets are gated by their feature enable option.
-        - Host /var is tmpfs: check for missing persistence entries.
-        - No plaintext secrets.
+        No plaintext secrets: anything in the Nix store is world-readable.
 
     - path: "**/*.rs"
       instructions: |
