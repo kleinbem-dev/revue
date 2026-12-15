@@ -17,18 +17,19 @@ const ARGS: &[&str] = &[
 
 pub struct ClaudeCliProvider {
     bin_path: String,
+    model: Option<String>,
 }
 
 impl ClaudeCliProvider {
-    pub fn new() -> Self {
+    pub fn new(model: Option<String>) -> Self {
         let bin_path = std::env::var("CLAUDE_BIN").unwrap_or_else(|_| "claude".to_string());
-        Self { bin_path }
+        Self { bin_path, model }
     }
 }
 
 impl Default for ClaudeCliProvider {
     fn default() -> Self {
-        Self::new()
+        Self::new(None)
     }
 }
 
@@ -43,6 +44,9 @@ impl Provider for ClaudeCliProvider {
         let workdir = cli::EmptyDir::new("revue-claude")?;
         let mut cmd = Command::new(cli::resolve_program(&self.bin_path));
         cmd.args(ARGS).current_dir(workdir.path());
+        if let Some(model) = &self.model {
+            cmd.args(["--model", model]);
+        }
         let what = format!("claude CLI at '{}'", self.bin_path);
         let output = cli::run(cmd, Some(prompt), cli::cli_timeout(), &what).await?;
 

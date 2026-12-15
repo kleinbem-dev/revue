@@ -92,13 +92,27 @@ pub fn build_provider_chain(config: &RevueConfig) -> ProviderChain {
                 providers.push(Box::new(AntigravityCliProvider::new()));
             }
             "mesh-llm" | "mesh" => {
-                providers.push(Box::new(OpenAiCompatProvider::mesh_llm(
-                    config.providers.mesh_llm_url.clone(),
-                    config.providers.mesh_llm_model.clone(),
-                )));
+                let unload_url = config
+                    .providers
+                    .vram_handoff_unload_url
+                    .clone()
+                    .or_else(|| {
+                        config.providers.mesh_llm_unload_after_review.then(|| {
+                            OpenAiCompatProvider::derive_unload_url(&config.providers.mesh_llm_url)
+                        })
+                    });
+                providers.push(Box::new(
+                    OpenAiCompatProvider::mesh_llm(
+                        config.providers.mesh_llm_url.clone(),
+                        config.providers.mesh_llm_model.clone(),
+                    )
+                    .with_unload_url(unload_url),
+                ));
             }
             "claude" | "claude-cli" => {
-                providers.push(Box::new(ClaudeCliProvider::new()));
+                providers.push(Box::new(ClaudeCliProvider::new(
+                    config.providers.claude_model.clone(),
+                )));
             }
             "gemini" | "gemini-api" => {
                 if let Ok(gemini) = GeminiProvider::new(config.providers.gemini_model.clone()) {
@@ -137,19 +151,28 @@ pub fn is_forgejo_target(config: &RevueConfig, repo: &str) -> bool {
         "github" => false,
         _ => {
             let url = config.forge.url.trim();
+            let host = repo
+                .split('/')
+                .next()
+                .filter(|_| repo.matches('/').count() >= 2)
+                .unwrap_or("");
             (!url.is_empty() && !url.contains("github.com"))
-                || repo.contains("git.")
-                || repo.contains("forgejo")
+                || host.starts_with("git.")
+                || host.starts_with("forgejo.")
         }
     }
 }
 
 fn format_diff_and_context(diff: &ParsedDiff, max_tokens: usize) -> String {
     let (formatted, stats) = diff.format_with_budget(max_tokens);
-    if stats.omitted_budget_files > 0 || stats.omitted_generated_files > 0 {
+    if stats.omitted_budget_files > 0
+        || stats.omitted_generated_files > 0
+        || stats.omitted_ignored_files > 0
+    {
         tracing::info!(
-            "Diff compressed for review: {} included, {} generated omitted, {} budget omitted (~{} tokens)",
+            "Diff compressed for review: {} included, {} ignored omitted, {} generated omitted, {} budget omitted (~{} tokens)",
             stats.included_files,
+            stats.omitted_ignored_files,
             stats.omitted_generated_files,
             stats.omitted_budget_files,
             stats.estimated_tokens
@@ -751,6 +774,7 @@ INSTRUCTIONS:
    - Why it might fail or what assumption breaks
 3. DO NOT comment on code formatting, whitespace, or minor naming nits.
 4. Output your analysis in clear, structured markdown bullet points.
+5. Files listed as OMITTED (lockfiles, generated assets, or `review.ignore`) ARE modified in this PR — only their diff hunks were omitted. Never report an omitted file as missing, unchanged, or out of sync with other files just because its hunks are not shown.
 
 CODE UNDER REVIEW:
 {code_content}
@@ -869,6 +893,7 @@ VERIFICATION GUIDELINES:
 5. If evaluating Pass 0 Semgrep findings, confirm whether the flagged code is genuinely problematic in its context. Discard false positives.
 6. Provide a raw code replacement in `suggestion` whenever possible.
 7. Do not repeat an issue already raised in the existing comments. A comment is not evidence that code is correct: judge the code itself.
+8. Discard any finding claiming a file listed as OMITTED (lockfile, generated, or `review.ignore`) is missing or unchanged from the PR — those files were modified in the PR and only their hunks were omitted from the prompt.
 
 TONE INSTRUCTIONS:
 {tone}
@@ -931,6 +956,7 @@ GENERAL GUIDELINES:
 2. DO NOT comment on formatting, whitespace, or minor stylistic nits that linters handle.
 3. Every inline comment MUST refer to a real line present in the modified diff hunks.
 4. If a suggested fix is clear, provide it in the `suggestion` field as raw replacement code.
+5. Files listed as OMITTED (lockfiles, generated assets, or `review.ignore`) ARE modified in this PR — only their diff hunks were omitted. Never flag an omitted file as missing or unchanged.
 
 SCHEMA:
 {{
@@ -976,6 +1002,32 @@ fn filter_issues(issues: &mut Vec<ReviewIssue>, config: &RevueConfig) {
 /// Executes the multi-pass review pipeline against the given parsed diff.
 #[allow(clippy::too_many_arguments)]
 pub async fn execute_review_pipeline(
+    diff: &ParsedDiff,
+    config: &RevueConfig,
+    chain: &ProviderChain,
+    false_positives: &[crate::db::FindingFeedback],
+    repo_path: Option<&std::path::Path>,
+    trusted_rules_root: Option<&std::path::Path>,
+    intent: Option<&PrMetadata>,
+    existing_comments: &[crate::forges::DiscussionComment],
+) -> Result<ReviewExecutionResult> {
+    let result = execute_review_pipeline_inner(
+        diff,
+        config,
+        chain,
+        false_positives,
+        repo_path,
+        trusted_rules_root,
+        intent,
+        existing_comments,
+    )
+    .await;
+    chain.release_vram().await;
+    result
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn execute_review_pipeline_inner(
     diff: &ParsedDiff,
     config: &RevueConfig,
     chain: &ProviderChain,
@@ -1078,7 +1130,6 @@ pub async fn execute_review_pipeline(
     } else {
         format!("{} -> {}", provider_name, pass2_provider)
     };
-    merge_pass0_findings(&mut review, active_pass0);
     filter_issues(&mut review.issues, config);
 
     let duration_ms = start_time.elapsed().as_millis() as u64;
@@ -1453,11 +1504,13 @@ pub async fn run_pr_review(
         } else {
             Some(format!("https://github.com/{}.git", repo))
         };
-        crate::tree::EphemeralTreeGuard::prepare(
+        let git_auth_origin = forge.git_auth_origin();
+        crate::tree::EphemeralTreeGuard::prepare_with_origin(
             repo,
             &metadata.head_sha,
             Some(index),
             git_token.as_deref(),
+            git_auth_origin.as_deref(),
             fallback_clone_url.as_deref(),
         )
         .await
@@ -2135,6 +2188,38 @@ And here is the JSON review output:
             generate_single_pass_prompt(&diff, &config, &[], None, None),
         ] {
             assert!(prompt.starts_with(PROMPT_PREAMBLE), "{prompt}");
+        }
+    }
+
+    #[test]
+    fn test_prompts_disclose_ignored_files_and_forbid_missing_claims() {
+        let mut diff = ParsedDiff::parse(
+            "--- a/docs/SYSTEM_REFERENCE.md\n+++ b/docs/SYSTEM_REFERENCE.md\n@@ -1 +1 @@\n-old\n+new\n\
+             --- a/flake.lock\n+++ b/flake.lock\n@@ -1 +1 @@\n-{}\n+{\"a\":1}\n",
+        )
+        .unwrap();
+        let config = RevueConfig::default();
+        diff.apply_filters(&config.review.ignore);
+
+        for prompt in [
+            generate_pass1_detective_prompt(&diff, &config, &[], None, None),
+            generate_pass2_judge_prompt(&diff, &config, "", &[], &[], None, &[], None),
+            generate_single_pass_prompt(&diff, &config, &[], None, None),
+        ] {
+            assert!(
+                prompt.contains(
+                    "=== FILE MODIFIED IN DIFF BUT OMITTED BY review.ignore: flake.lock ==="
+                ),
+                "prompt should disclose ignored lockfile: {prompt}"
+            );
+            assert!(
+                prompt.contains("listed as OMITTED"),
+                "prompt should instruct model not to flag omitted files as missing: {prompt}"
+            );
+            assert!(
+                !prompt.contains("{\"a\":1}"),
+                "ignored lockfile hunk should stay omitted: {prompt}"
+            );
         }
     }
 
