@@ -7,8 +7,9 @@ updates:
     schedule:
       interval: weekly
     ignore:
-      # svelte-check and @sveltejs/kit only accept TypeScript 5/6. Drop once
-      # sveltejs/kit#17537 and sveltejs/language-tools#3063 ship TS 7 support.
+      # svelte-check 4.8 and @sveltejs/kit 3.5 accept TypeScript 7 only from
+      # 7.1, which is not released yet, and svelte2tsx still crashes on it
+      # (upstream: sveltejs/language-tools#3063). Drop once both are out.
       - dependency-name: typescript
         versions: [">= 7"]
     cooldown:
