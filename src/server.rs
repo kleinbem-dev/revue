@@ -344,7 +344,12 @@ struct RepositoryObject {
 /// feedback would otherwise vanish on restart unnoticed. Only the built-in default falls
 /// back to memory, and `/api/status` reports that.
 async fn open_database(database_url: Option<&str>) -> Result<Option<crate::db::DbPool>> {
-    if let Some(url) = database_url.filter(|u| !u.trim().is_empty()) {
+    // clap only reads DATABASE_URL when the flag is absent, not when it is blank.
+    let env_url = std::env::var("DATABASE_URL").ok();
+    let explicit = database_url
+        .filter(|u| !u.trim().is_empty())
+        .or_else(|| env_url.as_deref().filter(|u| !u.trim().is_empty()));
+    if let Some(url) = explicit {
         crate::sandbox::set_database_url(url);
         let pool = crate::db::DbPool::connect(url)
             .await
@@ -521,7 +526,10 @@ async fn get_status(State(state): State<Arc<ServerState>>) -> impl IntoResponse 
         }
     };
 
-    let persistent = state.db.is_some();
+    let persistent = match &state.db {
+        Some(db) => db.is_persistent().await,
+        None => false,
+    };
     Json(DaemonStatusResponse {
         // Without its database the daemon loses every review on restart.
         status: if persistent { "healthy" } else { "degraded" }.to_string(),
@@ -1663,8 +1671,14 @@ mod tests {
             "{err:#}"
         );
 
-        let ok = open_database(Some("sqlite::memory:")).await.unwrap();
-        assert!(ok.is_some());
+        let memory = open_database(Some("sqlite::memory:"))
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(!memory.is_persistent().await);
+        let file_url = format!("sqlite://{}/revue.db?mode=rwc", dir.path().display());
+        let file = open_database(Some(&file_url)).await.unwrap().unwrap();
+        assert!(file.is_persistent().await);
     }
 
     #[tokio::test]
@@ -1744,8 +1758,9 @@ mod tests {
             .json()
             .await
             .unwrap();
-        assert_eq!(status_json["status"], "healthy");
-        assert_eq!(status_json["database"], "persistent");
+        // The fixture's database is sqlite::memory:, which doesn't survive a restart.
+        assert_eq!(status_json["status"], "degraded");
+        assert_eq!(status_json["database"], "memory");
         assert_eq!(status_json["engine"], "revue");
 
         // 2. Protected GET routes require API key when configured
