@@ -441,6 +441,10 @@ pub async fn run_semgrep_pass0(
     }
 
     cmd.current_dir(root).kill_on_drop(true);
+    if let Err(e) = crate::sandbox::confine(&mut cmd, crate::sandbox::Tool::Semgrep) {
+        tracing::warn!("Skipping Semgrep Pass 0: {}", e);
+        return Vec::new();
+    }
 
     let output = match tokio::time::timeout(Duration::from_secs(30), cmd.output()).await {
         Ok(Ok(out)) => out,

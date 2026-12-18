@@ -321,20 +321,21 @@ impl Default for RevueConfig {
 
 impl RevueConfig {
     /// Detect and load configuration from .revue.yaml, revue.yaml, or legacy .coderabbit.yaml
+    /// Config files looked up in the working directory, in order; the last is legacy.
+    pub const CANDIDATES: &[&str] = &[
+        ".revue.yaml",
+        "revue.yaml",
+        ".revue.yml",
+        ".nix-revue.yaml",
+        ".coderabbit.yaml",
+    ];
+
     pub fn find_and_load(explicit_path: Option<&str>) -> Result<Self> {
         if let Some(path) = explicit_path {
             return Self::load_from_path(Path::new(path));
         }
 
-        let candidates = [
-            ".revue.yaml",
-            "revue.yaml",
-            ".revue.yml",
-            ".nix-revue.yaml",
-            ".coderabbit.yaml", // Legacy compatibility
-        ];
-
-        for c in &candidates {
+        for c in Self::CANDIDATES {
             let p = Path::new(c);
             if p.exists() {
                 if *c == ".coderabbit.yaml" {
