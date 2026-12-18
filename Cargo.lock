@@ -1460,6 +1460,8 @@ dependencies = [
  "libc",
  "regex",
  "reqwest",
+ "ring",
+ "rustls-pki-types",
  "serde",
  "serde-saphyr",
  "serde_json",

@@ -47,10 +47,23 @@ enum Mode {
 }
 
 fn mode() -> Mode {
-    match std::env::var("REVUE_CLI_SANDBOX").as_deref().map(str::trim) {
-        Ok("off") => Mode::Off,
-        Ok("required") => Mode::Required,
-        _ => Mode::Auto,
+    let Ok(raw) = std::env::var("REVUE_CLI_SANDBOX") else {
+        return Mode::Auto;
+    };
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "" | "auto" => Mode::Auto,
+        "off" => Mode::Off,
+        "required" => Mode::Required,
+        other => {
+            // A typo in a security switch must not weaken it.
+            static WARNED: std::sync::Once = std::sync::Once::new();
+            WARNED.call_once(|| {
+                tracing::warn!(
+                    "Unknown REVUE_CLI_SANDBOX value '{other}' (expected auto, required or off); treating it as required."
+                );
+            });
+            Mode::Required
+        }
     }
 }
 
@@ -98,13 +111,56 @@ pub fn set_database_url(url: &str) {
     let _ = DATABASE_URL.set(url.to_string());
 }
 
-/// The SQLite file a `sqlite:` URL names, if any.
+static CONFIG_PATH: std::sync::OnceLock<Option<PathBuf>> = std::sync::OnceLock::new();
+
+/// Records the `--config` file the daemon loaded: it can hold forge tokens and the API key.
+pub fn set_config_path(path: Option<&str>) {
+    let _ = CONFIG_PATH.set(path.map(PathBuf::from));
+}
+
+/// Config files a child must not read: the explicit one, else those revue would discover.
+fn config_paths() -> Vec<PathBuf> {
+    if let Some(Some(path)) = CONFIG_PATH.get() {
+        return vec![path.clone()];
+    }
+    crate::config::RevueConfig::CANDIDATES
+        .iter()
+        .map(PathBuf::from)
+        .filter(|p| p.exists())
+        .collect()
+}
+
+/// The file SQLite opens for `url`, parsed the way sqlx parses it (percent-decoding
+/// included); `None` for PostgreSQL and in-memory databases.
 fn sqlite_file(url: &str) -> Option<PathBuf> {
-    let rest = url
-        .strip_prefix("sqlite://")
-        .or_else(|| url.strip_prefix("sqlite:"))?;
-    let path = rest.split('?').next().unwrap_or(rest);
-    (!path.is_empty() && path != ":memory:").then(|| PathBuf::from(path))
+    if !url.starts_with("sqlite:") {
+        return None;
+    }
+    let options: sqlx::sqlite::SqliteConnectOptions = url.parse().ok()?;
+    let path = options.get_filename();
+    let name = path.to_string_lossy();
+    (!name.is_empty() && !name.starts_with("file:sqlx-in-memory") && name != ":memory:")
+        .then(|| path.to_path_buf())
+}
+
+/// Resolves `p` to a real path, also when its last components don't exist yet, so a
+/// file created there later is still hidden.
+fn real_path(p: &Path) -> Option<PathBuf> {
+    let mut missing = Vec::new();
+    let mut cur = p;
+    let base = loop {
+        let probe = if cur.as_os_str().is_empty() {
+            Path::new(".")
+        } else {
+            cur
+        };
+        if let Ok(real) = std::fs::canonicalize(probe) {
+            break real;
+        }
+        missing.push(cur.file_name()?.to_os_string());
+        cur = cur.parent()?;
+    };
+    Some(missing.iter().rev().fold(base, |acc, name| acc.join(name)))
 }
 
 /// Paths `tool` must not see. Missing ones are dropped later.
@@ -136,6 +192,7 @@ fn hidden_paths(tool: Tool) -> Vec<PathBuf> {
             paths.push(PathBuf::from(name));
         }
     }
+    paths.extend(config_paths());
     if let Some(extra) = std::env::var_os("REVUE_SANDBOX_HIDE") {
         paths.extend(std::env::split_paths(&extra).filter(|p| !p.as_os_str().is_empty()));
     }
@@ -147,16 +204,7 @@ fn hidden_paths(tool: Tool) -> Vec<PathBuf> {
             paths.extend(gemini_login_paths());
         }
     }
-    let mut real: Vec<PathBuf> = paths
-        .iter()
-        .filter_map(|p| {
-            // A path not created yet is still hidden once its parent exists.
-            std::fs::canonicalize(p).ok().or_else(|| {
-                let parent = std::fs::canonicalize(p.parent()?).ok()?;
-                Some(parent.join(p.file_name()?))
-            })
-        })
-        .collect();
+    let mut real: Vec<PathBuf> = paths.iter().filter_map(|p| real_path(p)).collect();
     real.sort();
     real.dedup();
     real
@@ -318,13 +366,33 @@ mod tests {
     }
 
     #[test]
-    fn parses_sqlite_urls() {
+    fn parses_sqlite_urls_like_sqlx() {
         assert_eq!(
             sqlite_file("sqlite:///var/lib/revue/revue.db?mode=rwc"),
             Some(PathBuf::from("/var/lib/revue/revue.db"))
         );
+        assert_eq!(
+            sqlite_file("sqlite:///srv/revue%20data.db?mode=rwc"),
+            Some(PathBuf::from("/srv/revue data.db"))
+        );
         assert_eq!(sqlite_file("sqlite::memory:"), None);
+        assert_eq!(sqlite_file("sqlite://?mode=memory"), None);
         assert_eq!(sqlite_file("postgres://u:p@h/db"), None);
+    }
+
+    #[test]
+    fn missing_paths_resolve_through_their_nearest_existing_ancestor() {
+        let dir = crate::providers::cli::EmptyDir::new("revue-sandbox-real").unwrap();
+        let root = std::fs::canonicalize(dir.path()).unwrap();
+        assert_eq!(
+            real_path(&root.join("a/b/key.pem")),
+            Some(root.join("a/b/key.pem"))
+        );
+        let cwd = std::env::current_dir().unwrap().canonicalize().unwrap();
+        assert_eq!(
+            real_path(Path::new("not-there.db-wal")),
+            Some(cwd.join("not-there.db-wal"))
+        );
     }
 
     #[test]

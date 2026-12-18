@@ -6,9 +6,6 @@ use anyhow::{Result, anyhow};
 use async_trait::async_trait;
 use serde::Serialize;
 use std::collections::HashMap;
-use std::path::PathBuf;
-use std::process::Stdio;
-use tokio::io::AsyncWriteExt;
 use tokio::sync::RwLock;
 use tracing::{info, warn};
 
@@ -30,17 +27,6 @@ struct GitHubAppAuth {
 enum GitHubAuth {
     Static(Option<String>),
     App(Box<GitHubAppAuth>),
-}
-
-/// A temporary file removed on drop.
-struct TempFile {
-    path: PathBuf,
-}
-
-impl Drop for TempFile {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_file(&self.path);
-    }
 }
 
 pub struct GitHubClient {
@@ -100,23 +86,32 @@ fn load_app_credentials() -> Result<Option<(String, String)>> {
     Ok(None)
 }
 
-/// Writes the JWT signing input, which is not secret, for openssl to read.
-async fn write_signing_input(data: &str) -> Result<TempFile> {
-    static COUNTER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
-    let n = COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-    let path = std::env::temp_dir().join(format!("revue-gh-jwt-{}-{}.txt", std::process::id(), n));
-    let mut f = tokio::fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .open(&path)
-        .await?;
-    let file = TempFile { path };
-    f.write_all(data.as_bytes()).await?;
-    f.flush().await?;
-    Ok(file)
+/// Signs `input` with RS256 in-process: the key never leaves memory.
+fn sign_rs256(private_key_pem: &str, input: &[u8]) -> Result<Vec<u8>> {
+    use ring::signature::{RSA_PKCS1_SHA256, RsaKeyPair};
+    use rustls_pki_types::PrivateKeyDer;
+    use rustls_pki_types::pem::PemObject;
+
+    let key = PrivateKeyDer::from_pem_slice(private_key_pem.trim().as_bytes())
+        .map_err(|e| anyhow!("GitHub App key is not a PEM private key: {e}"))?;
+    let pair = match &key {
+        PrivateKeyDer::Pkcs1(k) => RsaKeyPair::from_der(k.secret_pkcs1_der()),
+        PrivateKeyDer::Pkcs8(k) => RsaKeyPair::from_pkcs8(k.secret_pkcs8_der()),
+        _ => return Err(anyhow!("GitHub App key must be an RSA key")),
+    }
+    .map_err(|e| anyhow!("Invalid GitHub App RSA key: {e}"))?;
+    let mut sig = vec![0; pair.public().modulus_len()];
+    pair.sign(
+        &RSA_PKCS1_SHA256,
+        &ring::rand::SystemRandom::new(),
+        input,
+        &mut sig,
+    )
+    .map_err(|_| anyhow!("Signing the GitHub App JWT failed"))?;
+    Ok(sig)
 }
 
-async fn mint_app_jwt(app_id: &str, private_key_pem: &str, now_secs: i64) -> Result<String> {
+fn mint_app_jwt(app_id: &str, private_key_pem: &str, now_secs: i64) -> Result<String> {
     let hdr = base64_encode(br#"{"alg":"RS256","typ":"JWT"}"#, true);
     let payload_json = serde_json::json!({
         "iat": now_secs - 30,
@@ -126,51 +121,8 @@ async fn mint_app_jwt(app_id: &str, private_key_pem: &str, now_secs: i64) -> Res
     .to_string();
     let payload = base64_encode(payload_json.as_bytes(), true);
     let signing_input = format!("{}.{}", hdr, payload);
-
-    // The key goes through a pipe, never a file a provider CLI could read.
-    let data_file = write_signing_input(&signing_input).await?;
-    let mut cmd = tokio::process::Command::new("openssl");
-    cmd.args(["dgst", "-sha256", "-sign", "/dev/stdin"])
-        .arg(&data_file.path)
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .kill_on_drop(true);
-    let mut child = cmd
-        .spawn()
-        .map_err(|e| anyhow!("Failed to spawn openssl for GitHub App JWT: {}", e))?;
-
-    if let Some(mut stdin) = child.stdin.take() {
-        let written = async {
-            stdin.write_all(private_key_pem.as_bytes()).await?;
-            if !private_key_pem.ends_with('\n') {
-                stdin.write_all(b"\n").await?;
-            }
-            Ok::<(), std::io::Error>(())
-        }
-        .await;
-        // An openssl that exits early closes the pipe; its stderr below says why.
-        if let Err(e) = written
-            && e.kind() != std::io::ErrorKind::BrokenPipe
-        {
-            return Err(e.into());
-        }
-    }
-
-    let output = tokio::time::timeout(std::time::Duration::from_secs(10), child.wait_with_output())
-        .await
-        .map_err(|_| anyhow!("Timed out signing GitHub App JWT with openssl"))??;
-
-    if !output.status.success() {
-        return Err(anyhow!(
-            "openssl JWT signing failed ({}): {}",
-            output.status,
-            String::from_utf8_lossy(&output.stderr).trim()
-        ));
-    }
-
-    let sig = base64_encode(&output.stdout, true);
-    Ok(format!("{}.{}", signing_input, sig))
+    let sig = sign_rs256(private_key_pem, signing_input.as_bytes())?;
+    Ok(format!("{}.{}", signing_input, base64_encode(&sig, true)))
 }
 
 impl GitHubClient {
@@ -217,7 +169,7 @@ impl GitHubClient {
                     return Ok(Some(cached.token.clone()));
                 }
 
-                let jwt = mint_app_jwt(app_id, private_key_pem, now).await?;
+                let jwt = mint_app_jwt(app_id, private_key_pem, now)?;
                 let installation_id = if let Some(id) =
                     installation_ids.read().await.get(owner).copied()
                 {
@@ -493,70 +445,78 @@ mod tests {
         );
     }
 
-    #[tokio::test]
-    async fn app_jwt_is_signed_with_the_key_from_stdin() {
-        let dir = crate::providers::cli::EmptyDir::new("revue-jwt-test").unwrap();
-        let key = dir.path().join("key.pem");
-        let Ok(status) = std::process::Command::new("openssl")
-            .args(["genrsa", "-out"])
-            .arg(&key)
+    /// A fresh RSA key in PEM, or `None` without openssl (ring can't generate RSA keys).
+    fn generated_rsa_pem(extra: &[&str]) -> Option<String> {
+        let out = std::process::Command::new("openssl")
+            .arg("genrsa")
+            .args(extra)
             .arg("2048")
-            .stderr(Stdio::null())
-            .status()
-        else {
-            eprintln!("skipping: no openssl");
-            return;
-        };
-        assert!(status.success());
-        let pem = std::fs::read_to_string(&key).unwrap();
-
-        let jwt = mint_app_jwt("42", pem.trim_end(), 1_700_000_000)
-            .await
-            .unwrap();
-        let (input, sig) = jwt.rsplit_once('.').unwrap();
-        let sig_bytes: Vec<u8> = {
-            let std_b64 = sig.replace('-', "+").replace('_', "/");
-            let padded = format!("{std_b64}{}", "=".repeat((4 - std_b64.len() % 4) % 4));
-            let out = std::process::Command::new("openssl")
-                .args(["base64", "-d", "-A"])
-                .stdin(Stdio::piped())
-                .stdout(Stdio::piped())
-                .spawn()
-                .and_then(|mut c| {
-                    use std::io::Write;
-                    c.stdin.take().unwrap().write_all(padded.as_bytes())?;
-                    c.wait_with_output()
-                })
-                .unwrap();
-            out.stdout
-        };
-        std::fs::write(dir.path().join("sig"), &sig_bytes).unwrap();
-        std::fs::write(dir.path().join("data"), input).unwrap();
-        let pubkey = dir.path().join("pub.pem");
-        assert!(
-            std::process::Command::new("openssl")
-                .args(["rsa", "-pubout", "-in"])
-                .arg(&key)
-                .arg("-out")
-                .arg(&pubkey)
-                .stderr(Stdio::null())
-                .status()
-                .unwrap()
-                .success()
-        );
-        let verified = std::process::Command::new("openssl")
-            .args(["dgst", "-sha256", "-verify"])
-            .arg(&pubkey)
-            .arg("-signature")
-            .arg(dir.path().join("sig"))
-            .arg(dir.path().join("data"))
+            .stderr(std::process::Stdio::null())
             .output()
-            .unwrap();
-        assert!(
-            verified.status.success(),
-            "{}",
-            String::from_utf8_lossy(&verified.stdout)
-        );
+            .ok()?;
+        out.status
+            .success()
+            .then(|| String::from_utf8(out.stdout).expect("PEM is ASCII"))
+    }
+
+    #[test]
+    fn app_jwt_is_signed_in_process_with_pkcs1_and_pkcs8_keys() {
+        use ring::signature::{KeyPair, RSA_PKCS1_2048_8192_SHA256, RsaKeyPair, UnparsedPublicKey};
+        use rustls_pki_types::PrivateKeyDer;
+        use rustls_pki_types::pem::PemObject;
+
+        for (extra, header) in [
+            (&["-traditional"][..], "BEGIN RSA PRIVATE KEY"),
+            (&[][..], "BEGIN PRIVATE KEY"),
+        ] {
+            let Some(pem) = generated_rsa_pem(extra) else {
+                eprintln!("skipping: no openssl to generate a test key");
+                return;
+            };
+            assert!(pem.contains(header), "{pem:.40}");
+
+            let jwt = mint_app_jwt("42", &pem, 1_700_000_000).unwrap();
+            let (input, sig) = jwt.rsplit_once('.').unwrap();
+            let sig = {
+                let std_b64 = sig.replace('-', "+").replace('_', "/");
+                decode_b64(&std_b64)
+            };
+            let public = match PrivateKeyDer::from_pem_slice(pem.as_bytes()).unwrap() {
+                PrivateKeyDer::Pkcs1(k) => RsaKeyPair::from_der(k.secret_pkcs1_der()),
+                PrivateKeyDer::Pkcs8(k) => RsaKeyPair::from_pkcs8(k.secret_pkcs8_der()),
+                _ => panic!("not RSA"),
+            }
+            .unwrap()
+            .public_key()
+            .as_ref()
+            .to_vec();
+            UnparsedPublicKey::new(&RSA_PKCS1_2048_8192_SHA256, public)
+                .verify(input.as_bytes(), &sig)
+                .expect("signature verifies with the key's public half");
+        }
+    }
+
+    #[test]
+    fn a_non_pem_app_key_is_an_error() {
+        let err = mint_app_jwt("42", "not a key", 0).unwrap_err().to_string();
+        assert!(err.contains("PEM"), "{err}");
+    }
+
+    fn decode_b64(s: &str) -> Vec<u8> {
+        const ALPHABET: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+        let mut out = Vec::new();
+        let (mut acc, mut bits) = (0u32, 0);
+        for c in s.bytes().filter(|c| *c != b'=') {
+            let v = ALPHABET.iter().position(|a| *a == c).expect("base64 char") as u32;
+            acc = (acc << 6) | v;
+            bits += 6;
+            if bits >= 8 {
+                bits -= 8;
+                out.push((acc >> bits) as u8);
+                acc &= (1 << bits) - 1;
+            }
+        }
+        out
     }
 
     #[tokio::test]
