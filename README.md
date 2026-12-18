@@ -122,26 +122,29 @@ Add to your NixOS configuration:
     nixosConfigurations.my-host = nixpkgs.lib.nixosSystem {
       modules = [
         revue.nixosModules.default
-        {
+        ({ pkgs, ... }: {
           services.revue = {
             enable = true;
             listen = "0.0.0.0:8383";
-            user = "martin"; # Allows access to user credentials (~/.gemini or ~/.config)
-            environmentFile = "/run/secrets/revue.env"; # REVUE_WEBHOOK_SECRET, FORGEJO_TOKEN, etc.
+            user = "alice"; # Optional: access user-level CLI credentials (~/.gemini or ~/.config)
+            environmentFile = "/run/secrets/revue.env"; # REVUE_WEBHOOK_SECRET, FORGEJO_TOKEN, REVUE_API_KEY, etc.
+            # The daemon's .revue.yaml, written to the Nix store (no secrets here).
+            settings = {
+              providers.cascade = [ "claude" "ollama" ];
+              review.min_severity = "error";
+            };
+            extraPackages = [ pkgs.semgrep ]; # Optional: Pass 0 scan, provider CLIs
           };
-        }
+        })
       ];
     };
   };
 }
 ```
 
-With `user` set, revue keeps its state in `/home/<user>/.local/share/revue`
-(always under `/home`, whatever the account's home directory), and persisting
-it is up to the host. On an impermanence host with an ephemeral
-`/home`, add it yourself, e.g.
-`environment.persistence."/nix/persist".users.martin.directories = [ ".local/share/revue" ];`.
-Without `user`, the module persists `/var/lib/private/revue` itself.
+Without `settings` or `configFile` the daemon runs on its built-in defaults: it does not read a `.revue.yaml` from the repositories it reviews.
+
+With `user` set, `revue` stores state in `<user-home>/.local/share/revue` (resolved from `users.users.<user>.home`), and persisting it is up to the host. On an impermanence host with an ephemeral `/home`, persist `.local/share/revue` for that user. Without `user`, the module runs with `DynamicUser = true` and persists `/var/lib/private/revue` automatically when `environment.persistence` is present.
 
 ---
 
@@ -168,7 +171,7 @@ Trigger a review on any Pull Request:
 revue pr 42 --dry-run
 
 # Post comments directly to Forgejo / GitHub
-revue pr 42 --repo kleinbem/nix-config
+revue pr 42 --repo owner/repo
 ```
 
 ### Webhook Daemon Mode
@@ -222,7 +225,7 @@ version: 1
 forge:
   # Supported: auto, forgejo, gitea, github
   type: auto
-  url: "https://git.kleinbem.dev"
+  # url: "https://forgejo.example.com"
   # webhook_secret: "override-secret-here" # Or set REVUE_WEBHOOK_SECRET
 
 providers:
@@ -235,6 +238,7 @@ providers:
   ollama_url: "http://127.0.0.1:11434"
   ollama_model: "qwen2.5-coder:14b"
   gemini_model: "gemini-2.0-flash"
+  # claude_model: "opus"  # Or set REVUE_CLAUDE_MODEL; unset follows the plan's default
 
 review:
   language: en-GB
@@ -254,6 +258,14 @@ review:
     - "dist/**"
     - "target/**"
 
+  # Agent skills (SKILL.md directories) added to the prompt when a changed file matches.
+  # Only skills listed here are used, whatever else the skills directory holds.
+  # skills_dir: "/etc/revue/skills"
+  # skills:
+  #   - name: svelte-core-bestpractices
+  #     paths: ["**/*.svelte"]
+  # max_skills_chars: 16000  # all skill text in one prompt; skills that don't fit are left out
+
   # Path-specific domain rules
   rules:
     - path: "**"
@@ -263,10 +275,7 @@ review:
 
     - path: "**/*.nix"
       instructions: |
-        NixOS fleet checks:
-        - Ensure sops secrets are gated by their feature enable option.
-        - Host /var is tmpfs: check for missing persistence entries.
-        - No plaintext secrets.
+        No plaintext secrets: anything in the Nix store is world-readable.
 
     - path: "**/*.rs"
       instructions: |
