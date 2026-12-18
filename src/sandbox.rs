@@ -149,7 +149,13 @@ fn hidden_paths(tool: Tool) -> Vec<PathBuf> {
     }
     let mut real: Vec<PathBuf> = paths
         .iter()
-        .filter_map(|p| std::fs::canonicalize(p).ok())
+        .filter_map(|p| {
+            // A path not created yet is still hidden once its parent exists.
+            std::fs::canonicalize(p).ok().or_else(|| {
+                let parent = std::fs::canonicalize(p.parent()?).ok()?;
+                Some(parent.join(p.file_name()?))
+            })
+        })
         .collect();
     real.sort();
     real.dedup();
@@ -291,6 +297,26 @@ mod tests {
         assert_eq!(allowed_paths(&root, &[]), vec![root.clone()]);
     }
 
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn landlock_hides_a_path_created_after_the_spawn() {
+        let dir = crate::providers::cli::EmptyDir::new("revue-sandbox-late").unwrap();
+        let root = std::fs::canonicalize(dir.path()).unwrap();
+        let late = root.join("late.db-wal");
+        std::fs::write(root.join("other"), "fine").unwrap();
+        let hidden = [std::fs::canonicalize(&root).unwrap().join("late.db-wal")];
+        let script = format!("sleep 0.3; cat '{}' && echo LEAKED; true", late.display());
+        let mut cmd = Command::new("sh");
+        cmd.args(["-c", &script]);
+        if !landlock::confine(&mut cmd, &hidden).unwrap() {
+            return;
+        }
+        let child = cmd.stdout(std::process::Stdio::piped()).spawn().unwrap();
+        std::fs::write(&late, "SECRET").unwrap();
+        let out = child.wait_with_output().await.unwrap();
+        assert!(!String::from_utf8_lossy(&out.stdout).contains("SECRET"));
+    }
+
     #[test]
     fn parses_sqlite_urls() {
         assert_eq!(
@@ -361,6 +387,16 @@ mod tests {
             "cat /proc/{}/environ >/dev/null 2>&1 && echo LEAKED; true",
             std::process::id()
         );
+        // Control: without Landlock the same uid can read it (Yama doesn't stop this).
+        let unconfined = Command::new("sh")
+            .args(["-c", &script])
+            .output()
+            .await
+            .unwrap();
+        if !String::from_utf8_lossy(&unconfined.stdout).contains("LEAKED") {
+            eprintln!("skipping: this host already hides /proc/<pid>/environ");
+            return;
+        }
         let Some(out) = sandboxed_sh(&script, &[]).await else {
             return;
         };

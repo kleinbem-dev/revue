@@ -141,9 +141,19 @@ async fn mint_app_jwt(app_id: &str, private_key_pem: &str, now_secs: i64) -> Res
         .map_err(|e| anyhow!("Failed to spawn openssl for GitHub App JWT: {}", e))?;
 
     if let Some(mut stdin) = child.stdin.take() {
-        stdin.write_all(private_key_pem.as_bytes()).await?;
-        if !private_key_pem.ends_with('\n') {
-            stdin.write_all(b"\n").await?;
+        let written = async {
+            stdin.write_all(private_key_pem.as_bytes()).await?;
+            if !private_key_pem.ends_with('\n') {
+                stdin.write_all(b"\n").await?;
+            }
+            Ok::<(), std::io::Error>(())
+        }
+        .await;
+        // An openssl that exits early closes the pipe; its stderr below says why.
+        if let Err(e) = written
+            && e.kind() != std::io::ErrorKind::BrokenPipe
+        {
+            return Err(e.into());
         }
     }
 
