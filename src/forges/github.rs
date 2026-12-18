@@ -6,7 +6,7 @@ use anyhow::{Result, anyhow};
 use async_trait::async_trait;
 use serde::Serialize;
 use std::collections::HashMap;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::process::Stdio;
 use tokio::io::AsyncWriteExt;
 use tokio::sync::RwLock;
@@ -32,11 +32,12 @@ enum GitHubAuth {
     App(Box<GitHubAppAuth>),
 }
 
-struct TempKeyFile {
+/// A temporary file removed on drop.
+struct TempFile {
     path: PathBuf,
 }
 
-impl Drop for TempKeyFile {
+impl Drop for TempFile {
     fn drop(&mut self) {
         let _ = std::fs::remove_file(&self.path);
     }
@@ -99,31 +100,20 @@ fn load_app_credentials() -> Result<Option<(String, String)>> {
     Ok(None)
 }
 
-async fn write_temp_pem(pem: &str) -> Result<TempKeyFile> {
+/// Writes the JWT signing input, which is not secret, for openssl to read.
+async fn write_signing_input(data: &str) -> Result<TempFile> {
     static COUNTER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
     let n = COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-    let dir = if Path::new("/dev/shm").is_dir() {
-        PathBuf::from("/dev/shm")
-    } else {
-        std::env::temp_dir()
-    };
-    let path = dir.join(format!("revue-gh-app-{}-{}.pem", std::process::id(), n));
-    #[cfg(unix)]
-    {
-        let mut opts = tokio::fs::OpenOptions::new();
-        opts.write(true).create_new(true).mode(0o600);
-        let mut f = opts.open(&path).await?;
-        f.write_all(pem.as_bytes()).await?;
-        if !pem.ends_with('\n') {
-            f.write_all(b"\n").await?;
-        }
-        f.flush().await?;
-    }
-    #[cfg(not(unix))]
-    {
-        tokio::fs::write(&path, pem.as_bytes()).await?;
-    }
-    Ok(TempKeyFile { path })
+    let path = std::env::temp_dir().join(format!("revue-gh-jwt-{}-{}.txt", std::process::id(), n));
+    let mut f = tokio::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&path)
+        .await?;
+    let file = TempFile { path };
+    f.write_all(data.as_bytes()).await?;
+    f.flush().await?;
+    Ok(file)
 }
 
 async fn mint_app_jwt(app_id: &str, private_key_pem: &str, now_secs: i64) -> Result<String> {
@@ -137,10 +127,11 @@ async fn mint_app_jwt(app_id: &str, private_key_pem: &str, now_secs: i64) -> Res
     let payload = base64_encode(payload_json.as_bytes(), true);
     let signing_input = format!("{}.{}", hdr, payload);
 
-    let key_file = write_temp_pem(private_key_pem).await?;
+    // The key goes through a pipe, never a file a provider CLI could read.
+    let data_file = write_signing_input(&signing_input).await?;
     let mut cmd = tokio::process::Command::new("openssl");
-    cmd.args(["dgst", "-sha256", "-sign"])
-        .arg(&key_file.path)
+    cmd.args(["dgst", "-sha256", "-sign", "/dev/stdin"])
+        .arg(&data_file.path)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -150,7 +141,10 @@ async fn mint_app_jwt(app_id: &str, private_key_pem: &str, now_secs: i64) -> Res
         .map_err(|e| anyhow!("Failed to spawn openssl for GitHub App JWT: {}", e))?;
 
     if let Some(mut stdin) = child.stdin.take() {
-        stdin.write_all(signing_input.as_bytes()).await?;
+        stdin.write_all(private_key_pem.as_bytes()).await?;
+        if !private_key_pem.ends_with('\n') {
+            stdin.write_all(b"\n").await?;
+        }
     }
 
     let output = tokio::time::timeout(std::time::Duration::from_secs(10), child.wait_with_output())
@@ -486,6 +480,72 @@ mod tests {
         assert_eq!(
             base64_encode(br#"{"alg":"RS256","typ":"JWT"}"#, true),
             "eyJhbGciOiJSUzI1NiIsInR5cCI6IkpXVCJ9"
+        );
+    }
+
+    #[tokio::test]
+    async fn app_jwt_is_signed_with_the_key_from_stdin() {
+        let dir = crate::providers::cli::EmptyDir::new("revue-jwt-test").unwrap();
+        let key = dir.path().join("key.pem");
+        let Ok(status) = std::process::Command::new("openssl")
+            .args(["genrsa", "-out"])
+            .arg(&key)
+            .arg("2048")
+            .stderr(Stdio::null())
+            .status()
+        else {
+            eprintln!("skipping: no openssl");
+            return;
+        };
+        assert!(status.success());
+        let pem = std::fs::read_to_string(&key).unwrap();
+
+        let jwt = mint_app_jwt("42", pem.trim_end(), 1_700_000_000)
+            .await
+            .unwrap();
+        let (input, sig) = jwt.rsplit_once('.').unwrap();
+        let sig_bytes: Vec<u8> = {
+            let std_b64 = sig.replace('-', "+").replace('_', "/");
+            let padded = format!("{std_b64}{}", "=".repeat((4 - std_b64.len() % 4) % 4));
+            let out = std::process::Command::new("openssl")
+                .args(["base64", "-d", "-A"])
+                .stdin(Stdio::piped())
+                .stdout(Stdio::piped())
+                .spawn()
+                .and_then(|mut c| {
+                    use std::io::Write;
+                    c.stdin.take().unwrap().write_all(padded.as_bytes())?;
+                    c.wait_with_output()
+                })
+                .unwrap();
+            out.stdout
+        };
+        std::fs::write(dir.path().join("sig"), &sig_bytes).unwrap();
+        std::fs::write(dir.path().join("data"), input).unwrap();
+        let pubkey = dir.path().join("pub.pem");
+        assert!(
+            std::process::Command::new("openssl")
+                .args(["rsa", "-pubout", "-in"])
+                .arg(&key)
+                .arg("-out")
+                .arg(&pubkey)
+                .stderr(Stdio::null())
+                .status()
+                .unwrap()
+                .success()
+        );
+        let verified = std::process::Command::new("openssl")
+            .args(["dgst", "-sha256", "-verify"])
+            .arg(&pubkey)
+            .arg("-signature")
+            .arg(dir.path().join("sig"))
+            .arg(dir.path().join("data"))
+            .output()
+            .unwrap();
+        assert!(
+            verified.status.success(),
+            "{}",
+            String::from_utf8_lossy(&verified.stdout)
         );
     }
 

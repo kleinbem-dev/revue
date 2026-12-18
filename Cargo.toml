@@ -40,3 +40,7 @@ regex = "1.13.1"
 jiff = { version = "1.0", default-features = false, features = ["std"] }
 subtle = "2.6"
 sqlx = { version = "0.9.1", default-features = false, features = ["runtime-tokio", "tls-rustls", "sqlite", "postgres", "macros", "migrate"] }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+landlock = "0.4.8"
+libc = "0.2"

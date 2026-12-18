@@ -1329,6 +1329,7 @@ pub async fn run_daemon(
         .map(|s| s.to_string())
         .unwrap_or_else(crate::db::default_database_url);
 
+    crate::sandbox::set_database_url(&db_url);
     let db = match crate::db::DbPool::connect(&db_url).await {
         Ok(pool) => Some(pool),
         Err(e) => {

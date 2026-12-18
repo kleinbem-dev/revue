@@ -44,6 +44,7 @@ impl Provider for ClaudeCliProvider {
         let workdir = cli::EmptyDir::new("revue-claude")?;
         let mut cmd = Command::new(cli::resolve_program(&self.bin_path));
         cmd.args(ARGS).current_dir(workdir.path());
+        crate::sandbox::confine(&mut cmd, crate::sandbox::Tool::Claude)?;
         if let Some(model) = &self.model {
             cmd.args(["--model", model]);
         }
