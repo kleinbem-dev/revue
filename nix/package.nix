@@ -139,6 +139,7 @@ rustPlatform.buildRustPackage (finalAttrs: {
             status_json="$(curl -fsS http://127.0.0.1:18383/api/status)"
             grep -q '"status":"healthy"' <<<"$status_json"
             grep -q '"engine":"revue"' <<<"$status_json"
+            grep -q '"database":"persistent"' <<<"$status_json"
 
             reviews_json="$(curl -fsS http://127.0.0.1:18383/api/reviews)"
             grep -q '^\[' <<<"$reviews_json"

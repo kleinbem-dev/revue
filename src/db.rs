@@ -87,7 +87,9 @@ pub struct NewReviewRecord<'a> {
 }
 
 pub fn default_database_url() -> String {
-    if let Ok(url) = std::env::var("DATABASE_URL") {
+    if let Ok(url) = std::env::var("DATABASE_URL")
+        && !url.trim().is_empty()
+    {
         return url;
     }
 
