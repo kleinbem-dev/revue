@@ -5,6 +5,7 @@ pub mod forges;
 pub mod mcp;
 pub mod providers;
 pub mod reviewer;
+pub mod sandbox;
 pub mod scrubber;
 pub mod server;
 pub mod skills;

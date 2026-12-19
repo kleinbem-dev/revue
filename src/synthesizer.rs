@@ -204,6 +204,10 @@ pub async fn validate_semgrep_rule(yaml_str: &str) -> Result<(), String> {
     let mut cmd = tokio::process::Command::new(&semgrep_bin);
     cmd.arg("validate").arg(&temp_path);
     cmd.kill_on_drop(true);
+    if let Err(e) = crate::sandbox::confine(&mut cmd, crate::sandbox::Tool::Semgrep) {
+        let _ = tokio::fs::remove_file(&temp_path).await;
+        return Err(format!("Semgrep validation could not be sandboxed: {}", e));
+    }
 
     let res = match tokio::time::timeout(Duration::from_secs(15), cmd.output()).await {
         Ok(Ok(output)) => {

@@ -224,10 +224,19 @@ pub struct ReviewSection {
     pub semgrep: bool,
     #[serde(default)]
     pub semgrep_config: Option<String>,
-    #[serde(default)]
+    /// Globs left out of the review. A `review` section without this key keeps
+    /// the lockfile defaults; `ignore: []` reviews everything.
+    #[serde(default = "default_ignore")]
     pub ignore: Vec<String>,
     #[serde(default)]
     pub skills_dir: Option<String>,
+    /// Skills to load from the skills directory, each with the path globs that
+    /// activate it. No skill is added to a prompt without a rule here.
+    #[serde(default)]
+    pub skills: Vec<SkillRule>,
+    /// Upper bound for all skill text in one prompt; skills that no longer fit are left out.
+    #[serde(default = "default_max_skills_chars")]
+    pub max_skills_chars: usize,
     #[serde(default)]
     pub rules: Vec<PathRule>,
 }
@@ -248,8 +257,28 @@ fn default_max_diff_tokens() -> usize {
     24_000
 }
 
+fn default_ignore() -> Vec<String> {
+    vec![
+        "**/flake.lock".to_string(),
+        "**/Cargo.lock".to_string(),
+        "**/package-lock.json".to_string(),
+    ]
+}
+
+fn default_max_skills_chars() -> usize {
+    16_000
+}
+
 fn default_true() -> bool {
     true
+}
+
+/// One skill directory name and the changed-path globs it applies to.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SkillRule {
+    pub name: String,
+    #[serde(default)]
+    pub paths: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -269,13 +298,11 @@ impl Default for ReviewSection {
             two_pass: true,
             semgrep: true,
             semgrep_config: None,
-            ignore: vec![
-                "**/flake.lock".to_string(),
-                "**/Cargo.lock".to_string(),
-                "**/package-lock.json".to_string(),
-            ],
+            ignore: default_ignore(),
             rules: Vec::new(),
             skills_dir: None,
+            skills: Vec::new(),
+            max_skills_chars: default_max_skills_chars(),
         }
     }
 }
@@ -294,20 +321,21 @@ impl Default for RevueConfig {
 
 impl RevueConfig {
     /// Detect and load configuration from .revue.yaml, revue.yaml, or legacy .coderabbit.yaml
+    /// Config files looked up in the working directory, in order; the last is legacy.
+    pub const CANDIDATES: &[&str] = &[
+        ".revue.yaml",
+        "revue.yaml",
+        ".revue.yml",
+        ".nix-revue.yaml",
+        ".coderabbit.yaml",
+    ];
+
     pub fn find_and_load(explicit_path: Option<&str>) -> Result<Self> {
         if let Some(path) = explicit_path {
             return Self::load_from_path(Path::new(path));
         }
 
-        let candidates = [
-            ".revue.yaml",
-            "revue.yaml",
-            ".revue.yml",
-            ".nix-revue.yaml",
-            ".coderabbit.yaml", // Legacy compatibility
-        ];
-
-        for c in &candidates {
+        for c in Self::CANDIDATES {
             let p = Path::new(c);
             if p.exists() {
                 if *c == ".coderabbit.yaml" {
@@ -319,7 +347,7 @@ impl RevueConfig {
             }
         }
 
-        debug!("No configuration file found. Using default fleet settings.");
+        debug!("No configuration file found. Using built-in defaults.");
         Ok(Self::default())
     }
 
@@ -480,6 +508,15 @@ review:
     - "dist/**"
     - "target/**"
 
+  # Agent skills (SKILL.md directories) to add to the prompt when a changed file
+  # matches. Only skills listed here are used.
+  # skills_dir: "/etc/revue/skills"
+  # skills:
+  #   - name: svelte-core-bestpractices
+  #     paths: ["**/*.svelte"]
+  # Upper bound for all skill text in one prompt
+  # max_skills_chars: 16000
+
   # Path-specific rules and domain instructions
   rules:
     - path: "**"
@@ -489,10 +526,7 @@ review:
 
     - path: "**/*.nix"
       instructions: |
-        NixOS checks:
-        - Ensure sops secrets are gated by their feature enable option.
-        - Host /var is tmpfs: check for missing persistence entries.
-        - No plaintext secrets.
+        No plaintext secrets: anything in the Nix store is world-readable.
 
     - path: "**/*.rs"
       instructions: |
@@ -522,6 +556,34 @@ mod tests {
         assert_eq!(config.providers.cascade[1], "mesh-llm");
         assert!(config.review.semgrep);
         assert!(config.review.ignore.contains(&"**/flake.lock".to_string()));
+    }
+
+    #[test]
+    fn test_skill_rules_parse_and_default_to_none() {
+        let cfg: RevueConfig = serde_saphyr::from_str(
+            "review:\n  max_skills_chars: 500\n  skills:\n    - name: nix-style\n      paths: [\"**/*.nix\"]\n",
+        )
+        .unwrap();
+        let rules = cfg.review.skills;
+        assert_eq!(rules.len(), 1);
+        assert_eq!(rules[0].name, "nix-style");
+        assert_eq!(rules[0].paths, vec!["**/*.nix".to_string()]);
+        assert_eq!(cfg.review.max_skills_chars, 500);
+
+        let unset: RevueConfig = serde_saphyr::from_str("version: 1\n").unwrap();
+        assert!(unset.review.skills.is_empty());
+        assert_eq!(unset.review.max_skills_chars, 16_000);
+    }
+
+    #[test]
+    fn test_partial_review_section_keeps_lockfiles_ignored() {
+        let partial: RevueConfig =
+            serde_saphyr::from_str("review:\n  min_severity: error\n").unwrap();
+        assert_eq!(partial.review.ignore, ReviewSection::default().ignore);
+        assert!(partial.review.ignore.contains(&"**/flake.lock".to_string()));
+
+        let explicit: RevueConfig = serde_saphyr::from_str("review:\n  ignore: []\n").unwrap();
+        assert!(explicit.review.ignore.is_empty());
     }
 
     #[test]

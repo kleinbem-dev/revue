@@ -51,6 +51,7 @@ impl Provider for AntigravityCliProvider {
             .arg(&effort)
             .arg("-p")
             .arg(prompt);
+        crate::sandbox::confine(&mut cmd, crate::sandbox::Tool::Antigravity)?;
         let what = format!("antigravity CLI at '{}'", self.bin_path);
         let output = cli::run(cmd, None, cli::cli_timeout(), &what).await?;
 
@@ -63,9 +64,9 @@ impl Provider for AntigravityCliProvider {
                 return Err(anyhow!("Gemini quota limit detected: {}", combined.trim()));
             }
             return Err(anyhow!(
-                "Antigravity CLI exited with code {:?}. Stderr: {}",
+                "Antigravity CLI exited with code {:?}: {}",
                 output.status.code(),
-                stderr.trim()
+                cli::failure_detail(&stdout, &stderr)
             ));
         }
 

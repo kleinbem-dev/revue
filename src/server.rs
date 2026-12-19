@@ -1,6 +1,6 @@
 use crate::config::RevueConfig;
 use crate::reviewer::{is_forgejo_target, run_pr_review};
-use anyhow::Result;
+use anyhow::{Context, Result};
 use axum::{
     Router,
     body::Bytes,
@@ -92,6 +92,8 @@ pub struct DaemonStatusResponse {
     pub forge_url: Option<String>,
     pub metrics: DaemonMetrics,
     pub providers: Vec<ProviderStatus>,
+    /// `persistent`, or `memory` when the database could not be opened.
+    pub database: String,
 }
 
 #[derive(Deserialize, Debug)]
@@ -338,6 +340,36 @@ struct RepositoryObject {
     full_name: Option<String>,
 }
 
+/// Opens the database. A URL that was set (flag or `DATABASE_URL`) must open: reviews and
+/// feedback would otherwise vanish on restart unnoticed. Only the built-in default falls
+/// back to memory, and `/api/status` reports that.
+async fn open_database(database_url: Option<&str>) -> Result<Option<crate::db::DbPool>> {
+    // clap only reads DATABASE_URL when the flag is absent, not when it is blank.
+    let env_url = std::env::var("DATABASE_URL").ok();
+    let explicit = database_url
+        .filter(|u| !u.trim().is_empty())
+        .or_else(|| env_url.as_deref().filter(|u| !u.trim().is_empty()));
+    if let Some(url) = explicit {
+        crate::sandbox::set_database_url(url);
+        let pool = crate::db::DbPool::connect(url)
+            .await
+            .context("Cannot open the configured database (DATABASE_URL / --database-url)")?;
+        return Ok(Some(pool));
+    }
+    let url = crate::db::default_database_url();
+    crate::sandbox::set_database_url(&url);
+    match crate::db::DbPool::connect(&url).await {
+        Ok(pool) => Ok(Some(pool)),
+        Err(e) => {
+            warn!(
+                "Running without persistent database (error: {:#}). Falling back to in-memory store: reviews and feedback are lost on restart.",
+                e
+            );
+            Ok(None)
+        }
+    }
+}
+
 /// Health check endpoint returning simple plain text confirmation.
 async fn health_check() -> impl IntoResponse {
     (StatusCode::OK, "revue daemon is healthy\n")
@@ -494,14 +526,20 @@ async fn get_status(State(state): State<Arc<ServerState>>) -> impl IntoResponse 
         }
     };
 
+    let persistent = match &state.db {
+        Some(db) => db.is_persistent().await,
+        None => false,
+    };
     Json(DaemonStatusResponse {
-        status: "healthy".to_string(),
+        // Without its database the daemon loses every review on restart.
+        status: if persistent { "healthy" } else { "degraded" }.to_string(),
         version: env!("CARGO_PKG_VERSION").to_string(),
         engine: "revue".to_string(),
         uptime_secs,
         forge_url,
         metrics,
         providers,
+        database: if persistent { "persistent" } else { "memory" }.to_string(),
     })
 }
 
@@ -739,7 +777,7 @@ async fn get_available_skills(
 
     let cfg = RevueConfig::find_and_load(state.config_path.as_deref()).unwrap_or_default();
     let skills_dir = crate::skills::find_skills_dir(cfg.review.skills_dir.as_deref());
-    let skills = crate::skills::list_all_skills(skills_dir.as_deref());
+    let skills = crate::skills::list_all_skills(skills_dir.as_deref(), &cfg.review.skills);
     let display_dir = skills_dir.as_ref().map(|dir| {
         if let Ok(home) = std::env::var("HOME")
             && !home.is_empty()
@@ -959,6 +997,22 @@ async fn spawn_review_job(
                             findings_json: "[]",
                         };
                         let _ = db.record_review(&rec).await;
+                    }
+                    // A published review that never ran must not look like a clean one.
+                    if cur_publish
+                        && e.downcast_ref::<crate::providers::AllProvidersFailed>()
+                            .is_some()
+                        && let Err(post_err) = crate::reviewer::post_review_unavailable_notice(
+                            pr,
+                            &repo,
+                            state.config_path.as_deref(),
+                        )
+                        .await
+                    {
+                        warn!(
+                            "Could not post the review-unavailable notice on {} #{}: {}",
+                            repo, pr, post_err
+                        );
                     }
                     let mut reviews = state.reviews.write().await;
                     if let Some(r) = reviews.iter_mut().find(|r| r.id == review_id) {
@@ -1309,20 +1363,8 @@ pub async fn run_daemon(
         );
     }
 
-    let db_url = database_url
-        .map(|s| s.to_string())
-        .unwrap_or_else(crate::db::default_database_url);
-
-    let db = match crate::db::DbPool::connect(&db_url).await {
-        Ok(pool) => Some(pool),
-        Err(e) => {
-            warn!(
-                "Running without persistent database (error: {}). Falling back to in-memory store.",
-                e
-            );
-            None
-        }
-    };
+    crate::sandbox::set_config_path(config_path);
+    let db = open_database(database_url).await?;
 
     let state = Arc::new(ServerState::new(
         config_path.map(|s| s.to_string()),
@@ -1614,6 +1656,44 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_configured_database_that_cannot_open_stops_the_daemon() {
+        let dir = crate::providers::cli::EmptyDir::new("revue-db-test").unwrap();
+        // The parent directory is missing, so even mode=rwc can't create the file.
+        let url = format!(
+            "sqlite://{}/missing/revue.db?mode=rwc",
+            dir.path().display()
+        );
+        let Err(err) = open_database(Some(&url)).await else {
+            panic!("an unopenable configured database must fail startup");
+        };
+        assert!(
+            format!("{err:#}").contains("configured database"),
+            "{err:#}"
+        );
+
+        let memory = open_database(Some("sqlite::memory:"))
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(!memory.is_persistent().await);
+        let file_url = format!("sqlite://{}/revue.db?mode=rwc", dir.path().display());
+        let file = open_database(Some(&file_url)).await.unwrap().unwrap();
+        assert!(file.is_persistent().await);
+    }
+
+    #[tokio::test]
+    async fn status_reports_a_memory_only_daemon_as_degraded() {
+        let state = Arc::new(ServerState::new(None, None, None, false, None));
+        let res = get_status(State(state)).await.into_response();
+        let body = axum::body::to_bytes(res.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        let json: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(json["status"], "degraded");
+        assert_eq!(json["database"], "memory");
+    }
+
+    #[tokio::test]
     async fn test_http_endpoints_auth_validation_and_feedback_hydration() {
         let db = crate::db::DbPool::connect("sqlite::memory:").await.unwrap();
         db.record_review(&crate::db::NewReviewRecord {
@@ -1678,7 +1758,9 @@ mod tests {
             .json()
             .await
             .unwrap();
-        assert_eq!(status_json["status"], "healthy");
+        // The fixture's database is sqlite::memory:, which doesn't survive a restart.
+        assert_eq!(status_json["status"], "degraded");
+        assert_eq!(status_json["database"], "memory");
         assert_eq!(status_json["engine"], "revue");
 
         // 2. Protected GET routes require API key when configured

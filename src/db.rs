@@ -87,7 +87,9 @@ pub struct NewReviewRecord<'a> {
 }
 
 pub fn default_database_url() -> String {
-    if let Ok(url) = std::env::var("DATABASE_URL") {
+    if let Ok(url) = std::env::var("DATABASE_URL")
+        && !url.trim().is_empty()
+    {
         return url;
     }
 
@@ -108,6 +110,20 @@ pub fn default_database_url() -> String {
 }
 
 impl DbPool {
+    /// Whether stored data survives a restart: false for an in-memory SQLite database.
+    pub async fn is_persistent(&self) -> bool {
+        match self {
+            DbPool::Postgres(_) => true,
+            // SQLite reports an empty file name for an in-memory main database.
+            DbPool::Sqlite(pool) => sqlx::query_scalar::<_, String>(
+                "SELECT file FROM pragma_database_list WHERE name = 'main'",
+            )
+            .fetch_one(pool)
+            .await
+            .is_ok_and(|file| !file.is_empty()),
+        }
+    }
+
     pub async fn connect(url: &str) -> Result<Self> {
         if url.starts_with("postgres://") || url.starts_with("postgresql://") {
             info!("Connecting to PostgreSQL database...");
