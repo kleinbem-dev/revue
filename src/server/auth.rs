@@ -66,7 +66,10 @@ pub(crate) fn normalize_repo_slug(
     };
 
     let host_matches = match config.forge.r#type.trim().to_ascii_lowercase().as_str() {
-        "github" => supplied_host.eq_ignore_ascii_case("github.com"),
+        "github" => configured_host
+            .as_deref()
+            .unwrap_or("github.com")
+            .eq_ignore_ascii_case(supplied_host),
         "forgejo" | "gitea" => configured_host
             .as_deref()
             .is_some_and(|h| h.eq_ignore_ascii_case(supplied_host)),
@@ -284,6 +287,15 @@ mod tests {
             Ok("owner/repo".to_string())
         );
         assert!(normalize_repo_slug("git.example.com/owner/repo", &gh_cfg).is_err());
+
+        let mut ghe_cfg = crate::config::RevueConfig::default();
+        ghe_cfg.forge.r#type = "github".to_string();
+        ghe_cfg.forge.url = "https://github.corp.example".to_string();
+        assert_eq!(
+            normalize_repo_slug("github.corp.example/owner/repo", &ghe_cfg),
+            Ok("owner/repo".to_string())
+        );
+        assert!(normalize_repo_slug("github.com/owner/repo", &ghe_cfg).is_err());
     }
 
     #[test]

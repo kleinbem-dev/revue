@@ -3,9 +3,13 @@ use crate::reviewer::review_diff_content;
 use anyhow::Result;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
+use std::sync::Arc;
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
-use tokio::sync::mpsc;
+use tokio::sync::{Semaphore, mpsc};
 use tokio::task::JoinSet;
+
+const MAX_CONCURRENT_MCP_REVIEWS: usize = 4;
+const MAX_IN_FLIGHT_MCP_REVIEWS: usize = 16;
 
 #[derive(Deserialize, Debug)]
 struct JsonRpcRequest {
@@ -73,6 +77,7 @@ pub async fn run_mcp_server(config_path: Option<&str>) -> Result<()> {
     });
 
     let mut in_flight: JoinSet<()> = JoinSet::new();
+    let review_semaphore = Arc::new(Semaphore::new(MAX_CONCURRENT_MCP_REVIEWS));
     let owned_config_path = config_path.map(str::to_string);
 
     while let Ok(Some(line)) = reader.next_line().await {
@@ -165,12 +170,25 @@ pub async fn run_mcp_server(config_path: Option<&str>) -> Result<()> {
                                 }],
                                 "isError": true
                             }))
+                        } else if in_flight.len() >= MAX_IN_FLIGHT_MCP_REVIEWS {
+                            Some(json!({
+                                "content": [{
+                                    "type": "text",
+                                    "text": "Error: too many concurrent review requests in flight; retry shortly."
+                                }],
+                                "isError": true
+                            }))
                         } else {
-                            // Run reviews off the stdin loop so `ping` and other requests stay responsive.
+                            // Run reviews off the stdin loop so `ping` and other requests stay responsive,
+                            // while bounding concurrent LLM executions via `review_semaphore`.
                             let tx = out_tx.clone();
                             let cfg_path = owned_config_path.clone();
                             let req_id = id.clone();
+                            let sem = review_semaphore.clone();
                             in_flight.spawn(async move {
+                                let Ok(_permit) = sem.acquire_owned().await else {
+                                    return;
+                                };
                                 let result = match review_diff_content(&diff_str, cfg_path.as_deref())
                                     .await
                                 {
