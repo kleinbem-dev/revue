@@ -131,7 +131,7 @@
 	}
 
 	.icon {
-		font-size: 1.85rem;
+		font-size: var(--ui-text-2xl);
 	}
 
 	.brand {
@@ -141,7 +141,7 @@
 	}
 
 	h1 {
-		font-size: 1.45rem;
+		font-size: var(--ui-text-xl);
 		font-weight: 700;
 		letter-spacing: -0.025em;
 		color: var(--color-heading);
@@ -149,18 +149,18 @@
 	}
 
 	.badge {
-		font-size: 0.7rem;
+		font-size: var(--ui-text-xs);
 		font-weight: 600;
 		color: var(--color-muted);
 		background: var(--color-surface);
 		padding: 0.15rem 0.5rem;
-		border-radius: 9999px;
+		border-radius: var(--ui-radius-full);
 		border: 1px solid var(--color-line);
 	}
 
 	.tagline {
 		color: var(--color-muted);
-		font-size: 0.85rem;
+		font-size: var(--ui-text-sm);
 		padding-left: 0.75rem;
 		border-left: 1px solid var(--color-line);
 	}
@@ -171,7 +171,7 @@
 		gap: 0.35rem;
 		background: var(--color-surface);
 		padding: 0.25rem;
-		border-radius: 0.6rem;
+		border-radius: var(--ui-radius-md);
 		border: 1px solid var(--color-line);
 	}
 
@@ -180,8 +180,8 @@
 		align-items: center;
 		gap: 0.5rem;
 		padding: 0.45rem 0.95rem;
-		border-radius: 0.45rem;
-		font-size: 0.825rem;
+		border-radius: var(--ui-radius-sm);
+		font-size: var(--ui-text-sm);
 		font-weight: 600;
 		color: var(--color-muted);
 		background: transparent;
@@ -202,7 +202,7 @@
 	}
 
 	.tab-icon {
-		font-size: 0.95rem;
+		font-size: var(--ui-text-base);
 	}
 
 	.header-actions {
@@ -217,9 +217,9 @@
 		align-items: center;
 		gap: 0.45rem;
 		padding: 0.45rem 0.85rem;
-		font-size: 0.825rem;
+		font-size: var(--ui-text-sm);
 		font-weight: 500;
-		border-radius: 0.45rem;
+		border-radius: var(--ui-radius-sm);
 		text-decoration: none;
 		transition: all 0.15s ease;
 		color: var(--color-fg);
@@ -245,7 +245,7 @@
 	.forgejo .dot {
 		width: 8px;
 		height: 8px;
-		border-radius: 9999px;
+		border-radius: var(--ui-radius-full);
 		background: var(--color-status-success);
 	}
 

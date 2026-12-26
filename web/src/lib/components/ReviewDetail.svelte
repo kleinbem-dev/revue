@@ -434,9 +434,9 @@ Please review this file, apply the recommended fix or architectural adjustment, 
 									<span>⚠️ {clipboardError[findingKey]}</span>
 									{#if promptFallback[findingKey]}
 										<textarea
+											class="prompt-fallback"
 											readonly
 											rows="6"
-											style="width: 100%; margin-top: 0.5rem; font-family: monospace; font-size: 0.8rem;"
 											value={promptFallback[findingKey]}
 										></textarea>
 									{/if}
@@ -474,7 +474,7 @@ Please review this file, apply the recommended fix or architectural adjustment, 
 	.review-dialog {
 		padding: 0;
 		border: 1px solid var(--color-outline);
-		border-radius: 1rem;
+		border-radius: var(--ui-radius-lg);
 		background: var(--color-bg);
 		color: var(--color-fg);
 		max-width: min(920px, calc(100vw - 2rem));
@@ -506,7 +506,7 @@ Please review this file, apply the recommended fix or architectural adjustment, 
 	}
 
 	h2 {
-		font-size: 1.25rem;
+		font-size: var(--ui-text-xl);
 		font-weight: 700;
 		color: var(--color-heading);
 		margin: 0;
@@ -514,14 +514,14 @@ Please review this file, apply the recommended fix or architectural adjustment, 
 
 	.pr-title {
 		color: var(--color-muted);
-		font-size: 0.95rem;
+		font-size: var(--ui-text-base);
 	}
 
 	.forge-tag {
-		font-size: 0.7rem;
+		font-size: var(--ui-text-xs);
 		font-weight: 600;
 		padding: 0.15rem 0.5rem;
-		border-radius: 9999px;
+		border-radius: var(--ui-radius-full);
 		text-transform: uppercase;
 		background: var(--color-surface-high);
 		color: var(--color-muted);
@@ -536,10 +536,10 @@ Please review this file, apply the recommended fix or architectural adjustment, 
 		background: none;
 		border: none;
 		color: var(--color-muted);
-		font-size: 1.25rem;
+		font-size: var(--ui-text-lg);
 		cursor: pointer;
 		padding: 0.25rem 0.5rem;
-		border-radius: 0.35rem;
+		border-radius: var(--ui-radius-xs);
 		transition: all 0.15s ease;
 	}
 
@@ -560,7 +560,7 @@ Please review this file, apply the recommended fix or architectural adjustment, 
 	.hero-card {
 		background: var(--color-bg);
 		border: 1px solid var(--color-line);
-		border-radius: 0.75rem;
+		border-radius: var(--ui-radius-md);
 		padding: 1rem 1.15rem;
 		display: flex;
 		flex-direction: column;
@@ -573,7 +573,7 @@ Please review this file, apply the recommended fix or architectural adjustment, 
 	}
 
 	.hero-label {
-		font-size: 0.75rem;
+		font-size: var(--ui-text-xs);
 		font-weight: 600;
 		text-transform: uppercase;
 		letter-spacing: 0.05em;
@@ -581,7 +581,7 @@ Please review this file, apply the recommended fix or architectural adjustment, 
 	}
 
 	.hero-val {
-		font-size: 1.35rem;
+		font-size: var(--ui-text-xl);
 		font-weight: 700;
 		color: var(--color-heading);
 		display: flex;
@@ -605,7 +605,7 @@ Please review this file, apply the recommended fix or architectural adjustment, 
 		width: 100%;
 		height: 6px;
 		background: var(--color-surface-high);
-		border-radius: 9999px;
+		border-radius: var(--ui-radius-full);
 		display: flex;
 		overflow: hidden;
 		margin-top: 0.25rem;
@@ -628,10 +628,10 @@ Please review this file, apply the recommended fix or architectural adjustment, 
 	}
 
 	.sev-chip {
-		font-size: 0.75rem;
+		font-size: var(--ui-text-xs);
 		font-weight: 600;
 		padding: 0.15rem 0.5rem;
-		border-radius: 9999px;
+		border-radius: var(--ui-radius-full);
 	}
 
 	.sev-chip.critical {
@@ -650,7 +650,7 @@ Please review this file, apply the recommended fix or architectural adjustment, 
 	}
 
 	.hero-sub {
-		font-size: 0.75rem;
+		font-size: var(--ui-text-xs);
 		color: var(--color-muted);
 	}
 
@@ -670,11 +670,11 @@ Please review this file, apply the recommended fix or architectural adjustment, 
 	}
 
 	.section-title-wrap .icon {
-		font-size: 1.1rem;
+		font-size: var(--ui-text-lg);
 	}
 
 	h3 {
-		font-size: 1rem;
+		font-size: var(--ui-text-base);
 		font-weight: 600;
 		color: var(--color-heading);
 		margin: 0;
@@ -683,10 +683,10 @@ Please review this file, apply the recommended fix or architectural adjustment, 
 	.summary-content {
 		background: var(--color-surface);
 		border: 1px solid var(--color-line);
-		border-radius: 0.75rem;
+		border-radius: var(--ui-radius-md);
 		padding: 1.15rem;
 		color: var(--color-fg);
-		font-size: 0.9rem;
+		font-size: var(--ui-text-base);
 		line-height: 1.6;
 	}
 
@@ -714,8 +714,8 @@ Please review this file, apply the recommended fix or architectural adjustment, 
 		border: 1px solid var(--color-line);
 		color: var(--color-muted);
 		padding: 0.3rem 0.75rem;
-		border-radius: 9999px;
-		font-size: 0.75rem;
+		border-radius: var(--ui-radius-full);
+		font-size: var(--ui-text-xs);
 		font-weight: 600;
 		cursor: pointer;
 		transition: all 0.15s ease;
@@ -737,7 +737,7 @@ Please review this file, apply the recommended fix or architectural adjustment, 
 	.finding-card {
 		border: 1px solid var(--color-line);
 		background: var(--color-surface);
-		border-radius: 0.75rem;
+		border-radius: var(--ui-radius-md);
 		padding: 1.25rem;
 		display: flex;
 		flex-direction: column;
@@ -764,10 +764,10 @@ Please review this file, apply the recommended fix or architectural adjustment, 
 	}
 
 	.severity-badge {
-		font-size: 0.65rem;
+		font-size: var(--ui-text-xs);
 		font-weight: 700;
 		padding: 0.2rem 0.5rem;
-		border-radius: 0.25rem;
+		border-radius: var(--ui-radius-xs);
 	}
 
 	.severity-badge.critical {
@@ -786,38 +786,38 @@ Please review this file, apply the recommended fix or architectural adjustment, 
 	}
 
 	.category-badge {
-		font-size: 0.7rem;
+		font-size: var(--ui-text-xs);
 		font-weight: 600;
 		background: var(--color-surface-high);
 		color: var(--color-muted);
 		padding: 0.2rem 0.55rem;
-		border-radius: 9999px;
+		border-radius: var(--ui-radius-full);
 	}
 
 	.location code {
-		font-size: 0.8rem;
+		font-size: var(--ui-text-sm);
 		font-family: var(--font-mono);
 		color: var(--color-status-info);
 		background: var(--color-status-info-soft);
 		padding: 0.2rem 0.5rem;
-		border-radius: 0.35rem;
+		border-radius: var(--ui-radius-xs);
 	}
 
 	.confidence {
-		font-size: 0.75rem;
+		font-size: var(--ui-text-xs);
 		color: var(--color-muted);
 		margin-left: auto;
 	}
 
 	h4 {
-		font-size: 1.05rem;
+		font-size: var(--ui-text-lg);
 		font-weight: 600;
 		color: var(--color-heading);
 		margin: 0;
 	}
 
 	.finding-body {
-		font-size: 0.875rem;
+		font-size: var(--ui-text-sm);
 		color: var(--color-fg);
 		margin: 0;
 		line-height: 1.6;
@@ -825,7 +825,7 @@ Please review this file, apply the recommended fix or architectural adjustment, 
 
 	.snippet-wrap {
 		border: 1px solid var(--color-line);
-		border-radius: 0.5rem;
+		border-radius: var(--ui-radius-sm);
 		overflow: hidden;
 		background: var(--color-bg);
 	}
@@ -834,7 +834,7 @@ Please review this file, apply the recommended fix or architectural adjustment, 
 		padding: 0.45rem 0.85rem;
 		background: var(--color-surface-high);
 		border-bottom: 1px solid var(--color-line);
-		font-size: 0.75rem;
+		font-size: var(--ui-text-xs);
 		font-weight: 600;
 		color: var(--color-muted);
 	}
@@ -842,7 +842,7 @@ Please review this file, apply the recommended fix or architectural adjustment, 
 	.snippet {
 		padding: 0.85rem;
 		font-family: var(--font-mono);
-		font-size: 0.825rem;
+		font-size: var(--ui-text-sm);
 		color: var(--color-heading);
 		overflow-x: auto;
 		margin: 0;
@@ -860,8 +860,8 @@ Please review this file, apply the recommended fix or architectural adjustment, 
 		align-items: center;
 		gap: 0.45rem;
 		padding: 0.45rem 0.95rem;
-		border-radius: 0.45rem;
-		font-size: 0.8rem;
+		border-radius: var(--ui-radius-sm);
+		font-size: var(--ui-text-sm);
 		font-weight: 600;
 		cursor: pointer;
 		transition: all 0.15s ease;
@@ -907,7 +907,7 @@ Please review this file, apply the recommended fix or architectural adjustment, 
 		margin-top: 0.5rem;
 		background: var(--color-bg);
 		border: 1px solid var(--color-status-info-border);
-		border-radius: 0.5rem;
+		border-radius: var(--ui-radius-sm);
 		padding: 0.85rem;
 	}
 
@@ -918,7 +918,7 @@ Please review this file, apply the recommended fix or architectural adjustment, 
 		flex-wrap: wrap;
 		gap: 0.5rem;
 		margin-bottom: 0.6rem;
-		font-size: 0.8rem;
+		font-size: var(--ui-text-sm);
 	}
 
 	.rule-badge {
@@ -930,22 +930,22 @@ Please review this file, apply the recommended fix or architectural adjustment, 
 		font-family: var(--font-mono);
 		background: var(--color-status-info-soft);
 		padding: 0.15rem 0.4rem;
-		border-radius: 0.3rem;
+		border-radius: var(--ui-radius-xs);
 	}
 
 	.rule-path {
 		color: var(--color-muted);
-		font-size: 0.75rem;
+		font-size: var(--ui-text-xs);
 	}
 
 	.rule-yaml {
 		margin: 0;
 		padding: 0.75rem;
 		background: var(--color-surface-high);
-		border-radius: 0.4rem;
+		border-radius: var(--ui-radius-sm);
 		overflow-x: auto;
 		font-family: var(--font-mono);
-		font-size: 0.78rem;
+		font-size: var(--ui-text-xs);
 		line-height: 1.4;
 		color: var(--color-heading);
 	}
@@ -955,9 +955,22 @@ Please review this file, apply the recommended fix or architectural adjustment, 
 		padding: 0.5rem 0.8rem;
 		background: var(--color-status-danger-soft);
 		border: 1px solid var(--color-status-danger-border);
-		border-radius: 0.4rem;
+		border-radius: var(--ui-radius-sm);
 		color: var(--color-status-danger);
-		font-size: 0.8rem;
+		font-size: var(--ui-text-sm);
+	}
+
+	.prompt-fallback {
+		width: 100%;
+		margin-top: 0.5rem;
+		padding: 0.5rem;
+		background: var(--color-bg);
+		color: var(--color-fg);
+		border: 1px solid var(--color-line);
+		border-radius: var(--ui-radius-xs);
+		font-family: var(--font-mono);
+		font-size: var(--ui-text-sm);
+		box-sizing: border-box;
 	}
 
 	.dismiss-btn {
@@ -980,11 +993,11 @@ Please review this file, apply the recommended fix or architectural adjustment, 
 		align-items: center;
 		gap: 0.4rem;
 		padding: 0.45rem 0.85rem;
-		border-radius: 0.45rem;
+		border-radius: var(--ui-radius-sm);
 		background: var(--color-status-ai-soft);
 		border: 1px solid var(--color-status-ai-border);
 		color: var(--color-status-ai);
-		font-size: 0.8rem;
+		font-size: var(--ui-text-sm);
 		font-weight: 500;
 	}
 
@@ -997,6 +1010,6 @@ Please review this file, apply the recommended fix or architectural adjustment, 
 		padding: 2.5rem;
 		text-align: center;
 		color: var(--color-muted);
-		font-size: 0.9rem;
+		font-size: var(--ui-text-base);
 	}
 </style>

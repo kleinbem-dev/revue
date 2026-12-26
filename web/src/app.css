@@ -3,6 +3,24 @@
 @import "@kleinbem/web-config/base.css";
 @source "../node_modules/@kleinbem/web-config";
 
+:root {
+	/* Typography scale */
+	--ui-text-xs: 0.75rem;
+	--ui-text-sm: 0.85rem;
+	--ui-text-base: 0.95rem;
+	--ui-text-lg: 1.125rem;
+	--ui-text-xl: 1.35rem;
+	--ui-text-2xl: 1.75rem;
+	--ui-text-display: 2.75rem;
+
+	/* Border radius scale */
+	--ui-radius-xs: 0.25rem;
+	--ui-radius-sm: 0.5rem;
+	--ui-radius-md: 0.75rem;
+	--ui-radius-lg: 1rem;
+	--ui-radius-full: 9999px;
+}
+
 dialog:modal {
 	overscroll-behavior: contain;
 }
