@@ -420,6 +420,10 @@
 		background: var(--color-accent-soft);
 	}
 
+	.profile-card.selected .p-desc {
+		color: var(--color-fg);
+	}
+
 	.profile-card input {
 		margin-top: 3px;
 		accent-color: var(--color-accent);
@@ -559,6 +563,6 @@
 		background: var(--color-surface-high);
 		border-top: 1px solid var(--color-line);
 		font-size: var(--ui-text-xs);
-		color: var(--color-muted);
+		color: var(--color-fg);
 	}
 </style>

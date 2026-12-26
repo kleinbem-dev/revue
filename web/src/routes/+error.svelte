@@ -10,8 +10,12 @@
 	}
 </script>
 
+<svelte:head>
+	<title>{page.status} — Revue</title>
+</svelte:head>
+
 <div class="error-container">
-	<h1>{page.status}</h1>
+	<h2>{page.status}</h2>
 	<p class="error-msg">{page.error?.message ?? 'An unexpected error occurred'}</p>
 	{#if page.error?.stack}
 		<pre class="error-stack">{page.error.stack}</pre>
@@ -36,7 +40,7 @@
 		max-width: 800px;
 		margin: 0 auto;
 	}
-	h1 {
+	h2 {
 		font-size: var(--ui-text-display);
 		color: var(--color-status-danger);
 		margin: 0;
@@ -64,7 +68,7 @@
 		margin-top: 1rem;
 	}
 	a {
-		color: var(--color-accent);
+		color: var(--color-accent-soft-fg);
 		text-decoration: none;
 		padding: 0.5rem 1rem;
 		border: 1px solid var(--color-accent);

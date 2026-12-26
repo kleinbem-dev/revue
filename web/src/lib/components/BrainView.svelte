@@ -150,7 +150,7 @@
 			<div class="section-banner">
 				<div class="banner-icon">💡</div>
 				<div class="banner-content">
-					<h4>How Revue Learns</h4>
+					<h3>How Revue Learns</h3>
 					<p>
 						When an engineer dismisses a finding as a <strong>False Alarm</strong> on the dashboard,
 						Revue records the repository, file pattern, and dismissal context in its persistent
@@ -188,7 +188,7 @@
 								<code>{item.file_path}</code>
 							</div>
 
-							<h4 class="memory-title">{item.issue_title}</h4>
+							<h3 class="memory-title">{item.issue_title}</h3>
 
 							{#if item.reason}
 								<div class="reason-box">
@@ -224,7 +224,7 @@
 		<div class="skills-section">
 			<div class="skills-controls">
 				<div class="skills-meta">
-					<h4>Discovered Skills ({filteredSkills.length})</h4>
+					<h3>Discovered Skills ({filteredSkills.length})</h3>
 					{#if skillsDir}
 						<span class="dir-hint">Source: <code>{skillsDir}</code></span>
 					{/if}
@@ -363,7 +363,7 @@
 		font-size: var(--ui-text-2xl);
 	}
 
-	.banner-content h4 {
+	.banner-content h3 {
 		font-size: var(--ui-text-base);
 		font-weight: 700;
 		color: var(--color-status-ai);
@@ -513,7 +513,7 @@
 		margin-bottom: 1.5rem;
 	}
 
-	.skills-meta h4 {
+	.skills-meta h3 {
 		font-size: var(--ui-text-lg);
 		font-weight: 700;
 		color: var(--color-heading);

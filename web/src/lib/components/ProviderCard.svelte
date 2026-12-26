@@ -105,7 +105,7 @@
 		padding: 0.15rem 0.45rem;
 		border-radius: var(--ui-radius-xs);
 		background: var(--color-surface-high);
-		color: var(--color-muted);
+		color: var(--color-fg);
 		border: 1px solid var(--color-line);
 	}
 
