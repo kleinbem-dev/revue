@@ -28,6 +28,47 @@ struct JsonRpcResponse {
     error: Option<Value>,
 }
 
+/// Ensures every spawned MCP tool call emits a JSON-RPC response even if the task unwinds.
+struct ResponseGuard {
+    tx: mpsc::UnboundedSender<String>,
+    req_id: Option<Value>,
+}
+
+impl ResponseGuard {
+    fn send_result(mut self, result: Value) {
+        if let Some(id) = self.req_id.take() {
+            let response = JsonRpcResponse {
+                jsonrpc: "2.0",
+                id,
+                result: Some(result),
+                error: None,
+            };
+            if let Ok(serialized) = serde_json::to_string(&response) {
+                let _ = self.tx.send(serialized);
+            }
+        }
+    }
+}
+
+impl Drop for ResponseGuard {
+    fn drop(&mut self) {
+        if let Some(id) = self.req_id.take() {
+            let err = JsonRpcResponse {
+                jsonrpc: "2.0",
+                id,
+                result: None,
+                error: Some(json!({
+                    "code": -32603,
+                    "message": "Internal error: review task terminated unexpectedly"
+                })),
+            };
+            if let Ok(serialized) = serde_json::to_string(&err) {
+                let _ = self.tx.send(serialized);
+            }
+        }
+    }
+}
+
 fn handle_revue_rules(config_path: Option<&str>) -> Value {
     match RevueConfig::find_and_load(config_path) {
         Ok(cfg) => {
@@ -193,6 +234,10 @@ pub async fn run_mcp_server(config_path: Option<&str>) -> Result<()> {
                             let req_id = id.clone();
                             let sem = review_semaphore.clone();
                             in_flight.spawn(async move {
+                                let guard = ResponseGuard {
+                                    tx,
+                                    req_id: Some(req_id),
+                                };
                                 let Ok(_permit) = sem.acquire_owned().await else {
                                     return;
                                 };
@@ -221,15 +266,7 @@ pub async fn run_mcp_server(config_path: Option<&str>) -> Result<()> {
                                         "isError": true
                                     }),
                                 };
-                                let response = JsonRpcResponse {
-                                    jsonrpc: "2.0",
-                                    id: req_id,
-                                    result: Some(result),
-                                    error: None,
-                                };
-                                if let Ok(serialized) = serde_json::to_string(&response) {
-                                    let _ = tx.send(serialized);
-                                }
+                                guard.send_result(result);
                             });
                             None
                         }
