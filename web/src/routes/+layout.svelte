@@ -170,7 +170,7 @@
 		flex-wrap: wrap;
 		gap: 1rem;
 		padding: 1rem 1.25rem;
-		border-radius: 0.75rem;
+		border-radius: var(--ui-radius-md);
 		background: var(--color-status-warning-soft);
 		border: 1px solid var(--color-status-warning-border);
 	}
@@ -179,13 +179,13 @@
 		display: flex;
 		flex-direction: column;
 		gap: 0.2rem;
-		font-size: 0.85rem;
+		font-size: var(--ui-text-sm);
 		color: var(--color-fg);
 	}
 
 	.auth-copy strong {
 		color: var(--color-heading);
-		font-size: 0.925rem;
+		font-size: var(--ui-text-base);
 	}
 
 	.auth-controls {
@@ -198,9 +198,9 @@
 	.auth-controls input {
 		background: var(--color-bg);
 		border: 1px solid var(--color-outline);
-		border-radius: 0.45rem;
+		border-radius: var(--ui-radius-sm);
 		padding: 0.45rem 0.75rem;
-		font-size: 0.85rem;
+		font-size: var(--ui-text-sm);
 		color: var(--color-heading);
 		min-width: 220px;
 	}
@@ -208,8 +208,8 @@
 	.auth-save,
 	.auth-clear {
 		padding: 0.45rem 0.9rem;
-		border-radius: 0.45rem;
-		font-size: 0.825rem;
+		border-radius: var(--ui-radius-sm);
+		font-size: var(--ui-text-sm);
 		font-weight: 600;
 		cursor: pointer;
 	}

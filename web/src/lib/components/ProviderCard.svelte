@@ -44,7 +44,7 @@
 	.card {
 		background: var(--color-surface);
 		border: 1px solid var(--color-line);
-		border-radius: 0.75rem;
+		border-radius: var(--ui-radius-md);
 		padding: 1.15rem;
 		display: flex;
 		flex-direction: column;
@@ -75,7 +75,7 @@
 	}
 
 	h3 {
-		font-size: 0.95rem;
+		font-size: var(--ui-text-base);
 		font-weight: 600;
 		color: var(--color-heading);
 		margin: 0;
@@ -84,7 +84,7 @@
 	.status-indicator {
 		width: 8px;
 		height: 8px;
-		border-radius: 9999px;
+		border-radius: var(--ui-radius-full);
 		background: var(--color-muted);
 		flex-shrink: 0;
 	}
@@ -100,10 +100,10 @@
 	}
 
 	.type-badge {
-		font-size: 0.7rem;
+		font-size: var(--ui-text-xs);
 		font-weight: 600;
 		padding: 0.15rem 0.45rem;
-		border-radius: 0.35rem;
+		border-radius: var(--ui-radius-xs);
 		background: var(--color-surface-high);
 		color: var(--color-muted);
 		border: 1px solid var(--color-line);
@@ -119,15 +119,15 @@
 		display: flex;
 		align-items: center;
 		gap: 0.5rem;
-		font-size: 0.8rem;
+		font-size: var(--ui-text-sm);
 		color: var(--color-muted);
 	}
 
 	code {
-		font-size: 0.775rem;
+		font-size: var(--ui-text-xs);
 		background: var(--color-bg);
 		padding: 0.15rem 0.4rem;
-		border-radius: 0.25rem;
+		border-radius: var(--ui-radius-xs);
 		border: 1px solid var(--color-line);
 		color: var(--color-heading);
 	}
@@ -138,7 +138,7 @@
 		justify-content: space-between;
 		padding-top: 0.65rem;
 		border-top: 1px solid var(--color-line);
-		font-size: 0.775rem;
+		font-size: var(--ui-text-xs);
 	}
 
 	.stat {

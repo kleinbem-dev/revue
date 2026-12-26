@@ -266,7 +266,7 @@
 		padding: 1.5rem 1.75rem;
 		background: var(--color-surface);
 		border: 1px solid var(--color-line);
-		border-radius: 0.85rem;
+		border-radius: var(--ui-radius-md);
 		flex-wrap: wrap;
 		gap: 1rem;
 	}
@@ -278,18 +278,18 @@
 	}
 
 	.sparkle {
-		font-size: 2rem;
+		font-size: var(--ui-text-2xl);
 	}
 
 	h2 {
-		font-size: 1.35rem;
+		font-size: var(--ui-text-xl);
 		font-weight: 700;
 		color: var(--color-heading);
 		margin: 0;
 	}
 
 	.subtitle {
-		font-size: 0.875rem;
+		font-size: var(--ui-text-sm);
 		color: var(--color-muted);
 		margin: 0.25rem 0 0 0;
 	}
@@ -304,8 +304,8 @@
 		align-items: center;
 		gap: 0.45rem;
 		padding: 0.55rem 1.15rem;
-		border-radius: 0.5rem;
-		font-size: 0.85rem;
+		border-radius: var(--ui-radius-sm);
+		font-size: var(--ui-text-sm);
 		font-weight: 600;
 		cursor: pointer;
 		transition: all 0.15s ease;
@@ -353,7 +353,7 @@
 	.card {
 		background: var(--color-surface);
 		border: 1px solid var(--color-line);
-		border-radius: 0.85rem;
+		border-radius: var(--ui-radius-md);
 		padding: 1.5rem;
 		display: flex;
 		flex-direction: column;
@@ -369,11 +369,11 @@
 	.badge-num {
 		background: var(--color-accent-soft);
 		color: var(--color-accent-soft-fg);
-		font-size: 0.8rem;
+		font-size: var(--ui-text-sm);
 		font-weight: 700;
 		width: 24px;
 		height: 24px;
-		border-radius: 9999px;
+		border-radius: var(--ui-radius-full);
 		display: flex;
 		align-items: center;
 		justify-content: center;
@@ -382,14 +382,14 @@
 	}
 
 	h3 {
-		font-size: 1.05rem;
+		font-size: var(--ui-text-lg);
 		font-weight: 600;
 		color: var(--color-heading);
 		margin: 0;
 	}
 
 	.hint {
-		font-size: 0.8rem;
+		font-size: var(--ui-text-sm);
 		color: var(--color-muted);
 	}
 
@@ -405,7 +405,7 @@
 		gap: 0.85rem;
 		padding: 0.85rem 1rem;
 		border: 1px solid var(--color-line);
-		border-radius: 0.65rem;
+		border-radius: var(--ui-radius-md);
 		background: var(--color-bg);
 		cursor: pointer;
 		transition: all 0.15s ease;
@@ -426,13 +426,13 @@
 	}
 
 	.p-title {
-		font-size: 0.9rem;
+		font-size: var(--ui-text-base);
 		font-weight: 600;
 		color: var(--color-heading);
 	}
 
 	.p-desc {
-		font-size: 0.8rem;
+		font-size: var(--ui-text-sm);
 		color: var(--color-muted);
 		margin-top: 0.15rem;
 	}
@@ -451,7 +451,7 @@
 		padding: 0.75rem 1rem;
 		background: var(--color-bg);
 		border: 1px solid var(--color-line);
-		border-radius: 0.65rem;
+		border-radius: var(--ui-radius-md);
 		cursor: pointer;
 	}
 
@@ -464,13 +464,13 @@
 	}
 
 	.t-name {
-		font-size: 0.875rem;
+		font-size: var(--ui-text-sm);
 		font-weight: 600;
 		color: var(--color-heading);
 	}
 
 	.t-sub {
-		font-size: 0.775rem;
+		font-size: var(--ui-text-xs);
 		color: var(--color-muted);
 		margin-top: 0.15rem;
 	}
@@ -478,7 +478,7 @@
 	.t-sub code {
 		background: var(--color-surface);
 		padding: 0.1rem 0.35rem;
-		border-radius: 0.25rem;
+		border-radius: var(--ui-radius-xs);
 		color: var(--color-accent-soft-fg);
 	}
 
@@ -486,11 +486,11 @@
 		width: 100%;
 		background: var(--color-bg);
 		border: 1px solid var(--color-line);
-		border-radius: 0.5rem;
+		border-radius: var(--ui-radius-sm);
 		padding: 0.85rem;
 		color: var(--color-heading);
 		font-family: var(--font-mono);
-		font-size: 0.85rem;
+		font-size: var(--ui-text-sm);
 		line-height: 1.5;
 		resize: vertical;
 		box-sizing: border-box;
@@ -504,7 +504,7 @@
 	.preview-card {
 		background: var(--color-surface);
 		border: 1px solid var(--color-line);
-		border-radius: 0.85rem;
+		border-radius: var(--ui-radius-md);
 		overflow: hidden;
 		display: flex;
 		flex-direction: column;
@@ -523,7 +523,7 @@
 		display: flex;
 		align-items: center;
 		gap: 0.5rem;
-		font-size: 0.85rem;
+		font-size: var(--ui-text-sm);
 		font-weight: 600;
 		color: var(--color-heading);
 	}
@@ -533,8 +533,8 @@
 		border: 1px solid var(--color-line);
 		color: var(--color-heading);
 		padding: 0.25rem 0.65rem;
-		border-radius: 0.35rem;
-		font-size: 0.75rem;
+		border-radius: var(--ui-radius-sm);
+		font-size: var(--ui-text-xs);
 		font-weight: 500;
 		cursor: pointer;
 	}
@@ -546,7 +546,7 @@
 	.yaml-code {
 		padding: 1.25rem;
 		margin: 0;
-		font-size: 0.825rem;
+		font-size: var(--ui-text-sm);
 		line-height: 1.5;
 		color: var(--color-heading);
 		overflow-x: auto;
@@ -558,7 +558,7 @@
 		padding: 0.85rem 1.15rem;
 		background: var(--color-surface-high);
 		border-top: 1px solid var(--color-line);
-		font-size: 0.775rem;
+		font-size: var(--ui-text-xs);
 		color: var(--color-muted);
 	}
 </style>

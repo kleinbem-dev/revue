@@ -177,7 +177,7 @@
 		background: var(--color-bg);
 		color: var(--color-fg);
 		border: 1px solid var(--color-outline);
-		border-radius: 0.85rem;
+		border-radius: var(--ui-radius-lg);
 		max-width: min(520px, calc(100vw - 2rem));
 		width: 100%;
 		overflow: hidden;
@@ -205,11 +205,11 @@
 	}
 
 	.header-icon {
-		font-size: 1.25rem;
+		font-size: var(--ui-text-xl);
 	}
 
 	h3 {
-		font-size: 1.05rem;
+		font-size: var(--ui-text-lg);
 		font-weight: 600;
 		color: var(--color-heading);
 		margin: 0;
@@ -219,10 +219,10 @@
 		background: none;
 		border: none;
 		color: var(--color-muted);
-		font-size: 1.1rem;
+		font-size: var(--ui-text-lg);
 		cursor: pointer;
 		padding: 0.25rem 0.5rem;
-		border-radius: 0.25rem;
+		border-radius: var(--ui-radius-xs);
 		transition: all 0.15s ease;
 	}
 
@@ -240,7 +240,7 @@
 	}
 
 	.desc {
-		font-size: 0.85rem;
+		font-size: var(--ui-text-sm);
 		color: var(--color-muted);
 		margin: 0;
 		line-height: 1.5;
@@ -254,9 +254,9 @@
 		background: var(--color-status-danger-soft);
 		border: 1px solid var(--color-status-danger-border);
 		color: var(--color-status-danger);
-		font-size: 0.825rem;
+		font-size: var(--ui-text-sm);
 		padding: 0.65rem 0.85rem;
-		border-radius: 0.45rem;
+		border-radius: var(--ui-radius-sm);
 	}
 
 	.preset-section {
@@ -266,7 +266,7 @@
 	}
 
 	.preset-label {
-		font-size: 0.75rem;
+		font-size: var(--ui-text-xs);
 		font-weight: 600;
 		text-transform: uppercase;
 		letter-spacing: 0.04em;
@@ -282,10 +282,10 @@
 	.chip-btn {
 		background: var(--color-surface);
 		border: 1px solid var(--color-line);
-		border-radius: 0.45rem;
+		border-radius: var(--ui-radius-sm);
 		padding: 0.35rem 0.65rem;
 		color: var(--color-fg);
-		font-size: 0.775rem;
+		font-size: var(--ui-text-xs);
 		cursor: pointer;
 		display: flex;
 		align-items: center;
@@ -316,7 +316,7 @@
 	}
 
 	label {
-		font-size: 0.8rem;
+		font-size: var(--ui-text-sm);
 		font-weight: 500;
 		color: var(--color-fg);
 	}
@@ -325,9 +325,9 @@
 	input[type='number'] {
 		background: var(--color-surface);
 		border: 1px solid var(--color-outline);
-		border-radius: 0.45rem;
+		border-radius: var(--ui-radius-sm);
 		padding: 0.6rem 0.85rem;
-		font-size: 0.875rem;
+		font-size: var(--ui-text-sm);
 		color: var(--color-heading);
 		outline: none;
 		transition: border-color 0.15s ease;
@@ -341,7 +341,7 @@
 	.publish-box {
 		background: var(--color-status-info-soft);
 		border: 1px solid var(--color-status-info-border);
-		border-radius: 0.5rem;
+		border-radius: var(--ui-radius-sm);
 		padding: 0.75rem 0.9rem;
 	}
 
@@ -368,13 +368,13 @@
 	}
 
 	.publish-title {
-		font-size: 0.85rem;
+		font-size: var(--ui-text-sm);
 		font-weight: 600;
 		color: var(--color-heading);
 	}
 
 	.publish-subtitle {
-		font-size: 0.72rem;
+		font-size: var(--ui-text-xs);
 		color: var(--color-muted);
 		line-height: 1.3;
 	}
@@ -387,9 +387,9 @@
 		gap: 0.5rem;
 		background: var(--color-surface);
 		border: 1px solid var(--color-line);
-		border-radius: 0.45rem;
+		border-radius: var(--ui-radius-sm);
 		padding: 0.65rem 0.85rem;
-		font-size: 0.775rem;
+		font-size: var(--ui-text-xs);
 	}
 
 	.pipeline-label {
@@ -407,7 +407,7 @@
 	.dot.live {
 		width: 7px;
 		height: 7px;
-		border-radius: 50%;
+		border-radius: var(--ui-radius-full);
 		background: var(--color-status-success);
 	}
 
@@ -421,8 +421,8 @@
 
 	.btn {
 		padding: 0.6rem 1.25rem;
-		border-radius: 0.45rem;
-		font-size: 0.85rem;
+		border-radius: var(--ui-radius-sm);
+		font-size: var(--ui-text-sm);
 		font-weight: 600;
 		cursor: pointer;
 		transition: all 0.15s ease;
@@ -460,9 +460,9 @@
 	.spinner {
 		width: 14px;
 		height: 14px;
-		border: 2px solid rgba(255, 255, 255, 0.35);
+		border: 2px solid color-mix(in srgb, currentColor 35%, transparent);
 		border-top-color: currentColor;
-		border-radius: 50%;
+		border-radius: var(--ui-radius-full);
 		animation: spin 0.8s linear infinite;
 	}
 

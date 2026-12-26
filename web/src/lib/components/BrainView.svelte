@@ -294,14 +294,14 @@
 	}
 
 	.brain-header h2 {
-		font-size: 1.65rem;
+		font-size: var(--ui-text-2xl);
 		font-weight: 700;
 		color: var(--color-heading);
 		margin: 0 0 0.4rem 0;
 	}
 
 	.subtitle {
-		font-size: 0.9rem;
+		font-size: var(--ui-text-base);
 		color: var(--color-muted);
 		margin: 0;
 	}
@@ -310,7 +310,7 @@
 		display: flex;
 		background: var(--color-surface);
 		padding: 0.25rem;
-		border-radius: 0.65rem;
+		border-radius: var(--ui-radius-md);
 		border: 1px solid var(--color-line);
 	}
 
@@ -319,11 +319,11 @@
 		align-items: center;
 		gap: 0.5rem;
 		padding: 0.5rem 1rem;
-		border-radius: 0.45rem;
+		border-radius: var(--ui-radius-sm);
 		background: transparent;
 		border: none;
 		color: var(--color-muted);
-		font-size: 0.85rem;
+		font-size: var(--ui-text-sm);
 		font-weight: 600;
 		cursor: pointer;
 		transition: all 0.15s ease;
@@ -341,11 +341,11 @@
 
 	.error-banner {
 		padding: 0.85rem 1.1rem;
-		border-radius: 0.65rem;
+		border-radius: var(--ui-radius-md);
 		background: var(--color-status-danger-soft);
 		border: 1px solid var(--color-status-danger-border);
 		color: var(--color-status-danger);
-		font-size: 0.85rem;
+		font-size: var(--ui-text-sm);
 	}
 
 	.section-banner {
@@ -355,23 +355,23 @@
 		padding: 1.25rem 1.5rem;
 		background: var(--color-status-ai-soft);
 		border: 1px solid var(--color-status-ai-border);
-		border-radius: 0.85rem;
+		border-radius: var(--ui-radius-md);
 		margin-bottom: 1.5rem;
 	}
 
 	.banner-icon {
-		font-size: 1.75rem;
+		font-size: var(--ui-text-2xl);
 	}
 
 	.banner-content h4 {
-		font-size: 1rem;
+		font-size: var(--ui-text-base);
 		font-weight: 700;
 		color: var(--color-status-ai);
 		margin: 0 0 0.35rem 0;
 	}
 
 	.banner-content p {
-		font-size: 0.875rem;
+		font-size: var(--ui-text-sm);
 		color: var(--color-fg);
 		line-height: 1.5;
 		margin: 0;
@@ -386,7 +386,7 @@
 	.memory-card {
 		background: var(--color-surface);
 		border: 1px solid var(--color-line);
-		border-radius: 0.75rem;
+		border-radius: var(--ui-radius-md);
 		padding: 1.25rem;
 		display: flex;
 		flex-direction: column;
@@ -402,46 +402,46 @@
 	}
 
 	.repo-badge {
-		font-size: 0.75rem;
+		font-size: var(--ui-text-xs);
 		font-weight: 700;
 		color: var(--color-status-info);
 		background: var(--color-status-info-soft);
 		border: 1px solid var(--color-status-info-border);
 		padding: 0.2rem 0.55rem;
-		border-radius: 9999px;
+		border-radius: var(--ui-radius-full);
 	}
 
 	.active-badge {
 		display: flex;
 		align-items: center;
 		gap: 0.35rem;
-		font-size: 0.75rem;
+		font-size: var(--ui-text-xs);
 		font-weight: 600;
 		color: var(--color-status-ai);
 		background: var(--color-status-ai-soft);
 		padding: 0.2rem 0.5rem;
-		border-radius: 9999px;
+		border-radius: var(--ui-radius-full);
 	}
 
 	.pulse-dot {
 		width: 6px;
 		height: 6px;
-		border-radius: 9999px;
+		border-radius: var(--ui-radius-full);
 		background: var(--color-status-ai);
 	}
 
 	.memory-file code {
-		font-size: 0.8rem;
+		font-size: var(--ui-text-sm);
 		font-family: var(--font-mono);
 		color: var(--color-heading);
 		background: var(--color-bg);
 		padding: 0.25rem 0.5rem;
-		border-radius: 4px;
+		border-radius: var(--ui-radius-xs);
 		border: 1px solid var(--color-line);
 	}
 
 	.memory-title {
-		font-size: 0.95rem;
+		font-size: var(--ui-text-base);
 		font-weight: 600;
 		color: var(--color-heading);
 		margin: 0;
@@ -450,12 +450,12 @@
 	.reason-box {
 		background: var(--color-bg);
 		border: 1px solid var(--color-line);
-		border-radius: 6px;
+		border-radius: var(--ui-radius-sm);
 		padding: 0.65rem 0.85rem;
 	}
 
 	.reason-label {
-		font-size: 0.725rem;
+		font-size: var(--ui-text-xs);
 		font-weight: 700;
 		text-transform: uppercase;
 		letter-spacing: 0.03em;
@@ -465,7 +465,7 @@
 	}
 
 	.reason-text {
-		font-size: 0.85rem;
+		font-size: var(--ui-text-sm);
 		font-style: italic;
 		color: var(--color-fg);
 		margin: 0;
@@ -481,7 +481,7 @@
 	}
 
 	.timestamp {
-		font-size: 0.75rem;
+		font-size: var(--ui-text-xs);
 		color: var(--color-muted);
 	}
 
@@ -493,8 +493,8 @@
 		border: 1px solid var(--color-status-danger-border);
 		color: var(--color-status-danger);
 		padding: 0.3rem 0.65rem;
-		border-radius: 5px;
-		font-size: 0.75rem;
+		border-radius: var(--ui-radius-sm);
+		font-size: var(--ui-text-xs);
 		font-weight: 600;
 		cursor: pointer;
 		transition: all 0.15s ease;
@@ -514,14 +514,14 @@
 	}
 
 	.skills-meta h4 {
-		font-size: 1.1rem;
+		font-size: var(--ui-text-lg);
 		font-weight: 700;
 		color: var(--color-heading);
 		margin: 0 0 0.25rem 0;
 	}
 
 	.dir-hint {
-		font-size: 0.75rem;
+		font-size: var(--ui-text-xs);
 		color: var(--color-muted);
 	}
 
@@ -533,10 +533,10 @@
 	.skill-search {
 		background: var(--color-surface);
 		border: 1px solid var(--color-outline);
-		border-radius: 0.45rem;
+		border-radius: var(--ui-radius-sm);
 		padding: 0.5rem 0.85rem;
 		color: var(--color-heading);
-		font-size: 0.85rem;
+		font-size: var(--ui-text-sm);
 		outline: none;
 		min-width: 280px;
 	}
@@ -554,7 +554,7 @@
 	.skill-card {
 		background: var(--color-surface);
 		border: 1px solid var(--color-line);
-		border-radius: 0.75rem;
+		border-radius: var(--ui-radius-md);
 		padding: 1.25rem;
 		display: flex;
 		flex-direction: column;
@@ -569,23 +569,23 @@
 	}
 
 	.skill-name {
-		font-size: 1rem;
+		font-size: var(--ui-text-base);
 		font-weight: 700;
 		color: var(--color-heading);
 	}
 
 	.stage-tag {
-		font-size: 0.7rem;
+		font-size: var(--ui-text-xs);
 		font-weight: 600;
 		color: var(--color-status-success);
 		background: var(--color-status-success-soft);
 		border: 1px solid var(--color-status-success-border);
 		padding: 0.15rem 0.45rem;
-		border-radius: 9999px;
+		border-radius: var(--ui-radius-full);
 	}
 
 	.skill-desc {
-		font-size: 0.85rem;
+		font-size: var(--ui-text-sm);
 		color: var(--color-muted);
 		line-height: 1.45;
 		margin: 0;
@@ -601,7 +601,7 @@
 	}
 
 	.triggers-label {
-		font-size: 0.7rem;
+		font-size: var(--ui-text-xs);
 		font-weight: 700;
 		text-transform: uppercase;
 		letter-spacing: 0.03em;
@@ -615,13 +615,13 @@
 	}
 
 	.trigger-pill {
-		font-size: 0.75rem;
+		font-size: var(--ui-text-xs);
 		font-family: var(--font-mono);
 		color: var(--color-status-ai);
 		background: var(--color-status-ai-soft);
 		border: 1px solid var(--color-status-ai-border);
 		padding: 0.15rem 0.45rem;
-		border-radius: 4px;
+		border-radius: var(--ui-radius-xs);
 	}
 
 	.loading-state,
@@ -631,7 +631,7 @@
 		text-align: center;
 		color: var(--color-muted);
 		background: var(--color-surface);
-		border-radius: 0.85rem;
+		border-radius: var(--ui-radius-md);
 		border: 1px solid var(--color-line);
 	}
 
@@ -640,7 +640,7 @@
 	}
 
 	.empty-icon {
-		font-size: 2.5rem;
+		font-size: var(--ui-text-display);
 		margin-bottom: 0.5rem;
 	}
 </style>

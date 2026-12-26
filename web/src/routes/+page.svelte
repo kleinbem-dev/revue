@@ -376,7 +376,7 @@
 	.metric-card {
 		background: var(--color-surface);
 		border: 1px solid var(--color-line);
-		border-radius: 0.85rem;
+		border-radius: var(--ui-radius-md);
 		padding: 1.25rem 1.5rem;
 		display: flex;
 		flex-direction: column;
@@ -390,13 +390,13 @@
 	}
 
 	.metric-label {
-		font-size: 0.85rem;
+		font-size: var(--ui-text-sm);
 		font-weight: 500;
 		color: var(--color-muted);
 	}
 
 	.metric-value {
-		font-size: 1.75rem;
+		font-size: var(--ui-text-2xl);
 		font-weight: 700;
 		letter-spacing: -0.02em;
 		color: var(--color-heading);
@@ -406,7 +406,7 @@
 		display: inline-flex;
 		align-items: center;
 		gap: 0.6rem;
-		font-size: 1.35rem;
+		font-size: var(--ui-text-xl);
 		color: var(--color-status-success);
 	}
 
@@ -414,14 +414,14 @@
 		display: inline-flex;
 		align-items: center;
 		gap: 0.6rem;
-		font-size: 1.25rem;
+		font-size: var(--ui-text-xl);
 		color: var(--color-status-danger);
 	}
 
 	.dot {
 		width: 10px;
 		height: 10px;
-		border-radius: 50%;
+		border-radius: var(--ui-radius-full);
 		background: var(--color-status-success);
 		box-shadow: 0 0 10px var(--color-status-success);
 		animation: pulseDot 2s ease-in-out infinite;
@@ -446,7 +446,7 @@
 	}
 
 	.metric-sub {
-		font-size: 0.75rem;
+		font-size: var(--ui-text-xs);
 		color: var(--color-muted);
 	}
 
@@ -465,7 +465,7 @@
 	}
 
 	.section-header h2 {
-		font-size: 1.25rem;
+		font-size: var(--ui-text-xl);
 		font-weight: 600;
 		margin: 0;
 		letter-spacing: -0.01em;
@@ -473,7 +473,7 @@
 	}
 
 	.section-header .sub {
-		font-size: 0.85rem;
+		font-size: var(--ui-text-sm);
 		color: var(--color-muted);
 	}
 
@@ -488,7 +488,7 @@
 		display: flex;
 		background: var(--color-surface);
 		border: 1px solid var(--color-line);
-		border-radius: 0.5rem;
+		border-radius: var(--ui-radius-sm);
 		padding: 0.2rem;
 		gap: 0.2rem;
 	}
@@ -497,10 +497,10 @@
 		background: transparent;
 		border: none;
 		color: var(--color-muted);
-		font-size: 0.8rem;
+		font-size: var(--ui-text-sm);
 		font-weight: 600;
 		padding: 0.35rem 0.65rem;
-		border-radius: 0.35rem;
+		border-radius: var(--ui-radius-xs);
 		cursor: pointer;
 		display: flex;
 		align-items: center;
@@ -521,10 +521,10 @@
 	.search-input {
 		background: var(--color-surface);
 		border: 1px solid var(--color-line);
-		border-radius: 0.5rem;
+		border-radius: var(--ui-radius-sm);
 		padding: 0.45rem 0.85rem;
 		color: var(--color-fg);
-		font-size: 0.85rem;
+		font-size: var(--ui-text-sm);
 		outline: none;
 		min-width: 220px;
 		transition: border-color 0.2s ease;
@@ -538,9 +538,9 @@
 		background: var(--color-accent);
 		color: var(--color-accent-fg);
 		border: none;
-		border-radius: 0.5rem;
+		border-radius: var(--ui-radius-sm);
 		padding: 0.5rem 1rem;
-		font-size: 0.85rem;
+		font-size: var(--ui-text-sm);
 		font-weight: 600;
 		cursor: pointer;
 		display: inline-flex;
@@ -569,7 +569,7 @@
 	.kanban-col {
 		background: var(--color-surface);
 		border: 1px solid var(--color-line);
-		border-radius: 0.85rem;
+		border-radius: var(--ui-radius-md);
 		padding: 1.25rem;
 		display: flex;
 		flex-direction: column;
@@ -591,7 +591,7 @@
 	}
 
 	.col-title h3 {
-		font-size: 0.95rem;
+		font-size: var(--ui-text-base);
 		font-weight: 600;
 		margin: 0;
 		letter-spacing: -0.01em;
@@ -601,7 +601,7 @@
 	.dot-status {
 		width: 8px;
 		height: 8px;
-		border-radius: 50%;
+		border-radius: var(--ui-radius-full);
 	}
 
 	.dot-status.now {
@@ -613,12 +613,12 @@
 	}
 
 	.count-badge {
-		font-size: 0.75rem;
+		font-size: var(--ui-text-xs);
 		font-weight: 700;
 		background: var(--color-accent-soft);
 		color: var(--color-accent-soft-fg);
 		padding: 0.15rem 0.55rem;
-		border-radius: 9999px;
+		border-radius: var(--ui-radius-full);
 	}
 
 	.count-badge.clean {
@@ -636,15 +636,15 @@
 		text-align: center;
 		padding: 2.5rem 1rem;
 		color: var(--color-muted);
-		font-size: 0.85rem;
+		font-size: var(--ui-text-sm);
 		border: 1px dashed var(--color-outline);
-		border-radius: 0.5rem;
+		border-radius: var(--ui-radius-sm);
 	}
 
 	.triage-card {
 		background: var(--color-bg);
 		border: 1px solid var(--color-line);
-		border-radius: 0.65rem;
+		border-radius: var(--ui-radius-md);
 		padding: 1.1rem;
 		display: flex;
 		flex-direction: column;
@@ -675,10 +675,10 @@
 	}
 
 	.priority-pill {
-		font-size: 0.7rem;
+		font-size: var(--ui-text-xs);
 		font-weight: 700;
 		padding: 0.15rem 0.5rem;
-		border-radius: 0.3rem;
+		border-radius: var(--ui-radius-xs);
 		letter-spacing: 0.02em;
 	}
 
@@ -698,10 +698,10 @@
 	}
 
 	.forge-pill {
-		font-size: 0.65rem;
+		font-size: var(--ui-text-xs);
 		font-weight: 700;
 		padding: 0.15rem 0.45rem;
-		border-radius: 0.25rem;
+		border-radius: var(--ui-radius-xs);
 		text-transform: uppercase;
 		background: var(--color-surface-high);
 		color: var(--color-muted);
@@ -713,17 +713,17 @@
 	}
 
 	.diff-chip {
-		font-size: 0.7rem;
+		font-size: var(--ui-text-xs);
 		font-family: var(--font-mono);
 		color: var(--color-muted);
 		background: var(--color-surface-high);
 		padding: 0.1rem 0.4rem;
-		border-radius: 0.25rem;
+		border-radius: var(--ui-radius-xs);
 		margin-left: auto;
 	}
 
 	.card-pr-name {
-		font-size: 0.85rem;
+		font-size: var(--ui-text-sm);
 		font-weight: 600;
 		color: var(--color-accent);
 		letter-spacing: -0.01em;
@@ -734,7 +734,7 @@
 	}
 
 	.card-pr-title {
-		font-size: 0.95rem;
+		font-size: var(--ui-text-base);
 		font-weight: 600;
 		color: var(--color-heading);
 		line-height: 1.35;
@@ -745,7 +745,7 @@
 		background: var(--color-accent-soft);
 		border-left: 2px solid var(--color-accent);
 		padding: 0.6rem 0.8rem;
-		border-radius: 0 0.35rem 0.35rem 0;
+		border-radius: 0 var(--ui-radius-sm) var(--ui-radius-sm) 0;
 		display: flex;
 		gap: 0.5rem;
 		align-items: flex-start;
@@ -757,13 +757,13 @@
 	}
 
 	.callout-icon {
-		font-size: 0.85rem;
+		font-size: var(--ui-text-sm);
 		line-height: 1.2;
 	}
 
 	.ai-summary-callout p {
 		margin: 0;
-		font-size: 0.775rem;
+		font-size: var(--ui-text-xs);
 		color: var(--color-fg);
 		line-height: 1.45;
 		display: -webkit-box;
@@ -783,12 +783,12 @@
 	}
 
 	.author-tag {
-		font-size: 0.725rem;
+		font-size: var(--ui-text-xs);
 		color: var(--color-muted);
 	}
 
 	.card-action-btn {
-		font-size: 0.75rem;
+		font-size: var(--ui-text-xs);
 		font-weight: 600;
 		color: var(--color-accent);
 		display: flex;
@@ -803,14 +803,14 @@
 	.reviews-table-wrap {
 		background: var(--color-surface);
 		border: 1px solid var(--color-line);
-		border-radius: 0.75rem;
+		border-radius: var(--ui-radius-md);
 		overflow-x: auto;
 	}
 
 	.reviews-table {
 		width: 100%;
 		border-collapse: collapse;
-		font-size: 0.85rem;
+		font-size: var(--ui-text-sm);
 		text-align: left;
 	}
 
@@ -851,15 +851,15 @@
 	}
 
 	.title-preview {
-		font-size: 0.775rem;
+		font-size: var(--ui-text-xs);
 		color: var(--color-muted);
 	}
 
 	.badge {
-		font-size: 0.75rem;
+		font-size: var(--ui-text-xs);
 		font-weight: 600;
 		padding: 0.2rem 0.6rem;
-		border-radius: 9999px;
+		border-radius: var(--ui-radius-full);
 	}
 
 	.badge.clean {
@@ -904,7 +904,7 @@
 	}
 
 	.filter-stat {
-		font-size: 0.8rem;
+		font-size: var(--ui-text-sm);
 		color: var(--color-muted);
 	}
 
@@ -913,8 +913,8 @@
 		border: 1px solid var(--color-outline);
 		color: var(--color-heading);
 		padding: 0.35rem 0.75rem;
-		border-radius: 0.35rem;
-		font-size: 0.8rem;
+		border-radius: var(--ui-radius-sm);
+		font-size: var(--ui-text-sm);
 		cursor: pointer;
 		transition: all 0.15s ease;
 	}
