@@ -1,0 +1,7 @@
+# Exclude docs, fixtures, lockfiles, and build outputs from code-metrics.py
+*.md
+tests/fixtures/
+web/package-lock.json
+web/build/
+web/.svelte-kit/
+target/
