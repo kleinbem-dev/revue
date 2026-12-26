@@ -1,0 +1,12 @@
+{
+  "id": "eval-07-svelte-hover-contrast",
+  "name": "Mismatched Accent-Soft Hover Contrast Token",
+  "description": "Hover rule sets background to --color-accent-soft while leaving foreground as --color-accent instead of --color-accent-soft-fg",
+  "diff": "diff --git a/web/src/routes/+error.svelte b/web/src/routes/+error.svelte\n--- a/web/src/routes/+error.svelte\n+++ b/web/src/routes/+error.svelte\n@@ -65,6 +65,9 @@\n \ta {\n \t\tcolor: var(--color-accent);\n \t\tborder: 1px solid var(--color-accent);\n \t}\n+\ta:hover {\n+\t\tbackground: var(--color-accent-soft);\n+\t}\n",
+  "expected_type": "true_positive",
+  "expected_category": "ui",
+  "expected_min_severity": "warning",
+  "expected_file": "web/src/routes/+error.svelte",
+  "detective_response": "- In `web/src/routes/+error.svelte`: `a:hover` sets `background: var(--color-accent-soft)` without pairing `color: var(--color-accent-soft-fg)`, reducing text contrast in dark mode.",
+  "judge_response": "```json\n{\n  \"summary\": \"Link hover state misses matching --color-accent-soft-fg foreground token\",\n  \"issues\": [\n    {\n      \"file\": \"web/src/routes/+error.svelte\",\n      \"line\": 70,\n      \"severity\": \"warning\",\n      \"title\": \"Missing --color-accent-soft-fg on a:hover\",\n      \"comment\": \"Pairing `background: var(--color-accent-soft)` with `color: var(--color-accent)` yields low contrast on dark themes. Set `color: var(--color-accent-soft-fg)` on `a:hover`.\",\n      \"confidence\": 9,\n      \"suggestion\": \"a:hover {\\n\\tbackground: var(--color-accent-soft);\\n\\tcolor: var(--color-accent-soft-fg);\\n}\"\n    }\n  ]\n}\n```"
+}
