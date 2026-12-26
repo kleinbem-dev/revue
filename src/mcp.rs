@@ -83,6 +83,10 @@ pub async fn run_mcp_server(config_path: Option<&str>) -> Result<()> {
     while let Ok(Some(line)) = reader.next_line().await {
         // Reap finished background review tasks opportunistically.
         while in_flight.try_join_next().is_some() {}
+        if out_tx.is_closed() {
+            in_flight.abort_all();
+            break;
+        }
 
         let trimmed = line.trim();
         if trimmed.is_empty() {
@@ -97,7 +101,10 @@ pub async fn run_mcp_server(config_path: Option<&str>) -> Result<()> {
                     "id": null,
                     "error": { "code": -32700, "message": format!("Parse error: {}", e) }
                 });
-                let _ = out_tx.send(err_resp.to_string());
+                if out_tx.send(err_resp.to_string()).is_err() {
+                    in_flight.abort_all();
+                    break;
+                }
                 continue;
             }
         };
@@ -247,7 +254,10 @@ pub async fn run_mcp_server(config_path: Option<&str>) -> Result<()> {
                         "id": id,
                         "error": { "code": -32601, "message": format!("Method not found: {}", req.method) }
                     });
-                    let _ = out_tx.send(err_resp.to_string());
+                    if out_tx.send(err_resp.to_string()).is_err() {
+                        in_flight.abort_all();
+                        break;
+                    }
                 }
                 continue;
             }
@@ -260,12 +270,20 @@ pub async fn run_mcp_server(config_path: Option<&str>) -> Result<()> {
                 result: Some(result),
                 error: None,
             };
-            let _ = out_tx.send(serde_json::to_string(&response)?);
+            if out_tx.send(serde_json::to_string(&response)?).is_err() {
+                in_flight.abort_all();
+                break;
+            }
         }
     }
 
-    // Drain any in-flight reviews before closing stdout so piped callers receive all responses.
-    while in_flight.join_next().await.is_some() {}
+    // Drain any in-flight reviews before closing stdout so piped callers receive all responses,
+    // unless stdout is already closed.
+    if out_tx.is_closed() {
+        in_flight.abort_all();
+    } else {
+        while in_flight.join_next().await.is_some() {}
+    }
     drop(out_tx);
     let _ = writer_handle.await;
 
