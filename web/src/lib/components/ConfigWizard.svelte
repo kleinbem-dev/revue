@@ -15,6 +15,8 @@
 
 	let copied = $state(false);
 	let copyFailed = $state(false);
+	let copyAttempt = 0;
+	let copyResetTimer: ReturnType<typeof setTimeout> | undefined;
 
 	const toneByProfile: Record<WizardConfig['profile'], string> = {
 		chill: 'Short and direct. Lead with the problem and the fix. No praise, no filler.',
@@ -43,6 +45,11 @@
 	);
 
 	function copyYaml() {
+		const attempt = ++copyAttempt;
+		if (copyResetTimer !== undefined) {
+			clearTimeout(copyResetTimer);
+			copyResetTimer = undefined;
+		}
 		copyFailed = false;
 		copied = false;
 		if (!navigator.clipboard?.writeText) {
@@ -52,12 +59,17 @@
 		navigator.clipboard
 			.writeText(generatedYaml)
 			.then(() => {
+				if (attempt !== copyAttempt) return;
 				copied = true;
-				setTimeout(() => {
-					copied = false;
+				copyResetTimer = setTimeout(() => {
+					if (attempt === copyAttempt) {
+						copied = false;
+					}
+					copyResetTimer = undefined;
 				}, 2000);
 			})
 			.catch(() => {
+				if (attempt !== copyAttempt) return;
 				copyFailed = true;
 			});
 	}

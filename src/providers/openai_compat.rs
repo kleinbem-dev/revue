@@ -58,6 +58,12 @@ impl OpenAiCompatProvider {
         model: String,
         api_key: Option<String>,
     ) -> Self {
+        let mut builder = reqwest::Client::builder().timeout(std::time::Duration::from_secs(120));
+        if api_key.as_deref().is_some_and(|k| !k.trim().is_empty()) {
+            // Do not follow redirects on credentialled requests so an endpoint cannot downgrade
+            // HTTPS to HTTP or forward the bearer token to an unintended target.
+            builder = builder.redirect(reqwest::redirect::Policy::none());
+        }
         Self {
             display_name,
             endpoint,
@@ -65,10 +71,7 @@ impl OpenAiCompatProvider {
             api_key,
             unload_url: None,
             invoked: AtomicBool::new(false),
-            client: reqwest::Client::builder()
-                .timeout(std::time::Duration::from_secs(120))
-                .build()
-                .unwrap_or_default(),
+            client: builder.build().unwrap_or_default(),
         }
     }
 

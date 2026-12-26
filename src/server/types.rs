@@ -3,7 +3,7 @@
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::sync::Arc;
-use std::sync::atomic::AtomicU64;
+use std::sync::atomic::{AtomicI64, AtomicU64};
 use std::time::Instant;
 use tokio::sync::{Mutex, RwLock, Semaphore};
 
@@ -40,6 +40,8 @@ pub struct ReviewRecord {
     pub summary: String,
     pub forge: String,
     pub findings: Vec<Finding>,
+    #[serde(skip)]
+    pub persisted: bool,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug)]
@@ -116,6 +118,8 @@ pub struct ServerState {
     pub start_time: Instant,
     pub db: Option<crate::db::DbPool>,
     pub reviews: Arc<RwLock<Vec<ReviewRecord>>>,
+    pub feedback: Arc<RwLock<Vec<crate::db::FindingFeedback>>>,
+    pub feedback_seq: Arc<AtomicI64>,
     pub manual_review_seq: Arc<AtomicU64>,
     pub review_semaphore: Arc<Semaphore>,
     pub in_flight_reviews: Arc<Mutex<HashMap<(String, u64), PendingFollowUp>>>,
@@ -137,6 +141,11 @@ impl ServerState {
             start_time: Instant::now(),
             db,
             reviews: Arc::new(RwLock::new(Vec::new())),
+            feedback: Arc::new(RwLock::new(Vec::new())),
+            // Seed from wall-clock milliseconds so memory-mode handles do not collide across restarts.
+            feedback_seq: Arc::new(AtomicI64::new(
+                jiff::Timestamp::now().as_millisecond().max(1),
+            )),
             manual_review_seq: Arc::new(AtomicU64::new(1)),
             review_semaphore: Arc::new(Semaphore::new(MAX_CONCURRENT_REVIEWS)),
             in_flight_reviews: Arc::new(Mutex::new(HashMap::new())),

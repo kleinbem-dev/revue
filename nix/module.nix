@@ -103,8 +103,8 @@ let
     databaseUrl = lib.mkOption {
       type = lib.types.nullOr lib.types.str;
       default = null;
-      example = "sqlite:///var/lib/revue/revue.db?mode=rwc";
-      description = "Optional SQLite or PostgreSQL connection string passed via DATABASE_URL.";
+      example = "sqlite:///home/alice/.local/share/revue/revue.db?mode=rwc";
+      description = "Optional SQLite or PostgreSQL connection string passed via DATABASE_URL. When `user` is set, place SQLite files under `<userHome>/.local/share/revue`; in DynamicUser mode (`user = null`), `/var/lib/revue` is writable.";
     };
 
     workspaceRoot = lib.mkOption {
@@ -132,15 +132,17 @@ let
       type = lib.types.str;
       default = "/nix/persist";
       example = "/persist";
-      description = "Root path for impermanence persistent storage when enabled on the host.";
+      description = "Root path for impermanence persistent storage when enabled on the host. The module automatically registers `/var/lib/private/revue` (DynamicUser mode) or `<userHome>/.local/share/revue` (named-user mode when `/home` is not a dedicated persistent mount); hosts should not add duplicate impermanence entries for those paths.";
     };
   };
 
   extraEnv =
-    lib.optional (cfg.databaseUrl != null) "DATABASE_URL=${cfg.databaseUrl}"
-    ++ lib.optional (cfg.workspaceRoot != null) "REVUE_WORKSPACE_ROOT=${toString cfg.workspaceRoot}"
-    ++ lib.optional (cfg.skillsDir != null) "REVUE_SKILLS_DIR=${toString cfg.skillsDir}"
-    ++ lib.optional (cfg.claudeModel != null) "REVUE_CLAUDE_MODEL=${cfg.claudeModel}";
+    lib.optionalAttrs (cfg.databaseUrl != null) { DATABASE_URL = cfg.databaseUrl; }
+    // lib.optionalAttrs (cfg.workspaceRoot != null) {
+      REVUE_WORKSPACE_ROOT = toString cfg.workspaceRoot;
+    }
+    // lib.optionalAttrs (cfg.skillsDir != null) { REVUE_SKILLS_DIR = toString cfg.skillsDir; }
+    // lib.optionalAttrs (cfg.claudeModel != null) { REVUE_CLAUDE_MODEL = cfg.claudeModel; };
 in
 {
   options.services.revue = revueModuleOptions;
@@ -198,6 +200,20 @@ in
             "/run/current-system/sw"
           ];
 
+          environment =
+            (
+              if cfg.user != null then
+                {
+                  HOME = userHome;
+                  REVUE_DATA_DIR = "${userHome}/.local/share/revue";
+                }
+              else
+                {
+                  REVUE_DATA_DIR = "/var/lib/revue";
+                }
+            )
+            // extraEnv;
+
           serviceConfig = {
             ExecStart = lib.escapeShellArgs (
               [ (lib.getExe cfg.package) ]
@@ -229,11 +245,6 @@ in
                 ];
                 NoNewPrivileges = true;
                 PrivateTmp = true;
-                Environment = [
-                  "HOME=${userHome}"
-                  "REVUE_DATA_DIR=${userHome}/.local/share/revue"
-                ]
-                ++ extraEnv;
               }
             else
               {
@@ -243,10 +254,6 @@ in
                 ProtectHome = true;
                 NoNewPrivileges = true;
                 PrivateTmp = true;
-                Environment = [
-                  "REVUE_DATA_DIR=/var/lib/revue"
-                ]
-                ++ extraEnv;
               }
           );
         };

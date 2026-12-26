@@ -88,6 +88,7 @@ rustPlatform.buildRustPackage (finalAttrs: {
   checkType = "debug";
 
   postInstall = ''
+    ln -s revue $out/bin/nix-revue
     mkdir -p $out/share/revue/web
     cp -r ${finalAttrs.passthru.web}/. $out/share/revue/web/
   '';

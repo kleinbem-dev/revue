@@ -89,6 +89,8 @@ pub struct ReviewExecutionResult {
     pub pass1_candidates: usize,
     pub pass2_verified: usize,
     pub duration_ms: u64,
+    #[serde(skip)]
+    pub db_persisted: bool,
 }
 
 /// Context passed into [`execute_review_pipeline`].
@@ -177,14 +179,18 @@ pub fn is_forgejo_target(config: &RevueConfig, repo: &str) -> bool {
         "github" => false,
         _ => {
             let url = config.forge.url.trim();
+            let url_is_non_github = !url.is_empty()
+                && reqwest::Url::parse(url)
+                    .ok()
+                    .and_then(|u| u.host_str().map(str::to_ascii_lowercase))
+                    .map(|h| h != "github.com" && !h.ends_with(".github.com"))
+                    .unwrap_or_else(|| !url.contains("github.com"));
             let host = repo
                 .split('/')
                 .next()
                 .filter(|_| repo.matches('/').count() >= 2)
                 .unwrap_or("");
-            (!url.is_empty() && !url.contains("github.com"))
-                || host.starts_with("git.")
-                || host.starts_with("forgejo.")
+            url_is_non_github || host.starts_with("git.") || host.starts_with("forgejo.")
         }
     }
 }
@@ -283,6 +289,7 @@ async fn execute_review_pipeline_inner(
             pass1_candidates: raw_count,
             pass2_verified: count,
             duration_ms,
+            db_persisted: false,
         });
     }
 
@@ -330,6 +337,7 @@ async fn execute_review_pipeline_inner(
         pass1_candidates: candidates_count,
         pass2_verified: verified_count,
         duration_ms,
+        db_persisted: false,
     })
 }
 
@@ -426,8 +434,10 @@ pub async fn review_diff_content(
     raw_diff: &str,
     config_path: Option<&str>,
 ) -> Result<(ReviewOutput, String)> {
+    crate::sandbox::set_config_path(config_path);
     let config = RevueConfig::find_and_load(config_path)?;
-    let parsed = ParsedDiff::parse(raw_diff)?;
+    let mut parsed = ParsedDiff::parse(raw_diff)?;
+    parsed.apply_filters(&config.review.ignore);
     if parsed.files.is_empty() {
         return Ok((
             ReviewOutput {
@@ -461,6 +471,7 @@ fn without_review_output(format: &str, message: &str) -> Result<String> {
         pass1_candidates: 0,
         pass2_verified: 0,
         duration_ms: 0,
+        db_persisted: false,
     };
     Ok(serde_json::to_string_pretty(&res)?)
 }
@@ -472,6 +483,7 @@ fn print_without_review(format: &str, message: &str) -> Result<()> {
 
 /// Runs a code review on local working copy diff against the specified base.
 pub async fn run_diff_review(base: &str, format: &str, config_path: Option<&str>) -> Result<()> {
+    crate::sandbox::set_config_path(config_path);
     let config = RevueConfig::find_and_load(config_path)?;
     info!("Running local diff review against '{}'", base);
 
@@ -551,14 +563,15 @@ pub async fn run_diff_review(base: &str, format: &str, config_path: Option<&str>
 }
 
 /// Stores a finished review so the dashboard lists it once it leaves the in-memory running set.
+/// Returns `true` when the row was saved to the database.
 async fn persist_review(
     db: Option<&crate::db::DbPool>,
     repo: &str,
     index: u64,
     metadata: &PrMetadata,
     res: &ReviewExecutionResult,
-) {
-    let Some(pool) = db else { return };
+) -> bool {
+    let Some(pool) = db else { return false };
     let findings_json = serde_json::to_string(&res.issues).unwrap_or_else(|_| "[]".to_string());
     let rec = crate::db::NewReviewRecord {
         repo,
@@ -575,8 +588,12 @@ async fn persist_review(
         summary: &res.summary,
         findings_json: &findings_json,
     };
-    if let Err(e) = pool.record_review(&rec).await {
-        tracing::warn!("Failed to persist review for {} #{}: {}", repo, index, e);
+    match pool.record_review(&rec).await {
+        Ok(_) => true,
+        Err(e) => {
+            tracing::warn!("Failed to persist review for {} #{}: {}", repo, index, e);
+            false
+        }
     }
 }
 
@@ -648,6 +665,19 @@ pub async fn run_pr_review(
     config_path: Option<&str>,
     db: Option<&crate::db::DbPool>,
 ) -> Result<ReviewExecutionResult> {
+    run_pr_review_with_feedback(index, repo_arg, dry_run, config_path, db, &[]).await
+}
+
+/// Executes end-to-end pull request review, using `fallback_false_positives` when `db` is absent.
+pub async fn run_pr_review_with_feedback(
+    index: u64,
+    repo_arg: Option<&str>,
+    dry_run: bool,
+    config_path: Option<&str>,
+    db: Option<&crate::db::DbPool>,
+    fallback_false_positives: &[FindingFeedback],
+) -> Result<ReviewExecutionResult> {
+    crate::sandbox::set_config_path(config_path);
     let config = RevueConfig::find_and_load(config_path)?;
     let repo = repo_arg.ok_or_else(|| anyhow!("--repo is required for PR review"))?;
 
@@ -696,15 +726,16 @@ pub async fn run_pr_review(
             "PR #{} has no reviewable text changes; skipping the model and the post",
             index
         );
-        let res = ReviewExecutionResult {
+        let mut res = ReviewExecutionResult {
             summary: NO_REVIEWABLE_CHANGES.to_string(),
             issues: Vec::new(),
             provider_used: "none".to_string(),
             pass1_candidates: 0,
             pass2_verified: 0,
             duration_ms: 0,
+            db_persisted: false,
         };
-        persist_review(db, repo, index, &metadata, &res).await;
+        res.db_persisted = persist_review(db, repo, index, &metadata, &res).await;
         return Ok(res);
     }
 
@@ -752,7 +783,7 @@ pub async fn run_pr_review(
     let false_positives = if let Some(pool) = db {
         pool.get_false_positives(repo, 20).await.unwrap_or_default()
     } else {
-        Vec::new()
+        fallback_false_positives.to_vec()
     };
 
     info!("Fetching PR #{} comments and threads for {}", index, repo);
@@ -763,7 +794,7 @@ pub async fn run_pr_review(
 
     let host_repo = crate::tree::resolve_repo_root(repo);
     let chain = build_provider_chain(&config);
-    let res = execute_review_pipeline(
+    let mut res = execute_review_pipeline(
         &parsed,
         &config,
         &chain,
@@ -871,7 +902,7 @@ pub async fn run_pr_review(
             .await?;
     }
 
-    persist_review(db, repo, index, &metadata, &res).await;
+    res.db_persisted = persist_review(db, repo, index, &metadata, &res).await;
 
     Ok(res)
 }
@@ -1119,11 +1150,30 @@ And here is the JSON review output:
             pass1_candidates: 0,
             pass2_verified: 0,
             duration_ms: 0,
+            db_persisted: false,
         };
-        persist_review(Some(&db), "owner/repo", 7, &meta, &res).await;
+        assert!(persist_review(Some(&db), "owner/repo", 7, &meta, &res).await);
         let recent = db.list_recent_reviews(10).await.unwrap();
         assert_eq!(recent.len(), 1);
         assert_eq!(recent[0].summary, NO_REVIEWABLE_CHANGES);
+    }
+
+    #[tokio::test]
+    async fn test_review_diff_content_applies_review_ignore_before_provider() {
+        let dir = crate::providers::cli::EmptyDir::new("revue-mcp-ignore").unwrap();
+        let cfg_path = dir.path().join("revue.yaml");
+        std::fs::write(
+            &cfg_path,
+            "providers:\n  cascade: []\nreview:\n  ignore:\n    - \"private/**\"\n",
+        )
+        .unwrap();
+        let diff = "--- a/private/notes.txt\n+++ b/private/notes.txt\n@@ -1 +1 @@\n-old\n+new\n";
+        let (output, provider) = review_diff_content(diff, cfg_path.to_str())
+            .await
+            .expect("ignored diff should short-circuit before provider invocation");
+        assert_eq!(provider, "none");
+        assert_eq!(output.summary, NO_REVIEWABLE_CHANGES);
+        assert!(output.issues.is_empty());
     }
 
     #[test]

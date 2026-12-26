@@ -1,4 +1,4 @@
-use anyhow::{Result, anyhow};
+use anyhow::Result;
 use async_trait::async_trait;
 use std::collections::HashSet;
 use std::sync::Mutex;
@@ -78,7 +78,10 @@ impl ProviderChain {
         F: FnMut(&str) -> Result<T>,
     {
         if self.providers.is_empty() {
-            return Err(anyhow!("No LLM providers configured in fallback chain"));
+            return Err(AllProvidersFailed(vec![
+                "No LLM providers configured in fallback chain".to_string(),
+            ])
+            .into());
         }
 
         let mut errors = Vec::new();
@@ -131,6 +134,7 @@ impl ProviderChain {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use anyhow::anyhow;
     use std::sync::Arc;
     use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
@@ -213,6 +217,20 @@ mod tests {
         // Callers may add context on the way up; the server still has to recognise it.
         let wrapped = err.context("pass 1").context("review failed");
         assert!(wrapped.downcast_ref::<AllProvidersFailed>().is_some());
+    }
+
+    #[tokio::test]
+    async fn empty_provider_chain_returns_all_providers_failed() {
+        let chain = ProviderChain::new(Vec::new());
+        let err = chain.complete_with_fallback("prompt").await.unwrap_err();
+        assert!(
+            err.downcast_ref::<AllProvidersFailed>().is_some(),
+            "empty chain must be typed as AllProvidersFailed: {err:#}"
+        );
+        assert!(
+            err.to_string()
+                .contains("No LLM providers configured in fallback chain")
+        );
     }
 
     #[tokio::test]

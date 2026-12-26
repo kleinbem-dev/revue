@@ -64,6 +64,10 @@
 		pushState('', { isTriggerOpen: true });
 	}
 
+	function retryReviews() {
+		invalidate('app:reviews');
+	}
+
 	onMount(() => {
 		const interval = setInterval(() => {
 			invalidate('app:status');
@@ -172,6 +176,17 @@
 			</button>
 		</div>
 	</div>
+
+	{#if !data.reviewsOk && !data.authRequired}
+		<div class="reviews-error-banner" role="alert">
+			<span>
+				⚠️ {reviews.length > 0
+					? 'Could not refresh review history — showing cached reviews.'
+					: 'Could not load review history from the daemon.'}
+			</span>
+			<button type="button" class="retry-btn" onclick={retryReviews}>Retry</button>
+		</div>
+	{/if}
 
 	{#if layoutMode === 'kanban'}
 		<div class="kanban-grid">
@@ -551,6 +566,36 @@
 
 	.trigger-btn:hover {
 		background: var(--color-accent-hover);
+	}
+
+	.reviews-error-banner {
+		display: flex;
+		align-items: center;
+		justify-content: space-between;
+		gap: 1rem;
+		flex-wrap: wrap;
+		padding: 0.85rem 1.15rem;
+		border-radius: var(--ui-radius-md);
+		background: var(--color-status-danger-soft);
+		border: 1px solid var(--color-status-danger);
+		color: var(--color-status-danger);
+		font-size: var(--ui-text-sm);
+		font-weight: 500;
+	}
+
+	.retry-btn {
+		background: var(--color-surface);
+		color: var(--color-heading);
+		border: 1px solid var(--color-line);
+		border-radius: var(--ui-radius-sm);
+		padding: 0.35rem 0.8rem;
+		font-size: var(--ui-text-xs);
+		font-weight: 600;
+		cursor: pointer;
+	}
+
+	.retry-btn:hover {
+		border-color: var(--color-outline);
 	}
 
 	.providers-grid {
