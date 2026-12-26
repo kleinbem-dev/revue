@@ -682,6 +682,7 @@ async fn test_eval_live_ollama_benchmark() {
     println!("Testing connectivity to {provider_label} at {endpoint} (model: {model})...");
     let client = reqwest::Client::builder()
         .timeout(std::time::Duration::from_secs(3))
+        .redirect(reqwest::redirect::Policy::none())
         .build()
         .unwrap();
 

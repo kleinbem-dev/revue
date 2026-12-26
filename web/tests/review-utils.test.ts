@@ -132,3 +132,46 @@ test('storage helpers survive blocked localStorage getter and emit authEvents', 
 		}
 	}
 });
+
+test('session override takes precedence over stale localStorage when setItem or removeItem throws', () => {
+	const prevDescriptor = Object.getOwnPropertyDescriptor(globalThis, 'localStorage');
+	let storedValue: string | null = null;
+	let failWrites = false;
+	const fakeStorage = {
+		getItem: () => storedValue,
+		setItem: (_k: string, v: string) => {
+			if (failWrites) throw new Error('QuotaExceededError');
+			storedValue = v;
+		},
+		removeItem: () => {
+			if (failWrites) throw new Error('SecurityError');
+			storedValue = null;
+		}
+	};
+	Object.defineProperty(globalThis, 'localStorage', {
+		configurable: true,
+		value: fakeStorage
+	});
+	try {
+		setStoredApiKey('stale-key-A');
+		assert.equal(getStoredApiKey(), 'stale-key-A');
+
+		failWrites = true;
+		setStoredApiKey('fresh-key-B');
+		assert.equal(getStoredApiKey(), 'fresh-key-B');
+		assert.equal(buildApiHeaders().get('X-Revue-Key'), 'fresh-key-B');
+
+		setStoredApiKey('');
+		assert.equal(getStoredApiKey(), '');
+		assert.equal(buildApiHeaders().get('X-Revue-Key'), null);
+	} finally {
+		failWrites = false;
+		setStoredApiKey('');
+		if (prevDescriptor) {
+			Object.defineProperty(globalThis, 'localStorage', prevDescriptor);
+		} else {
+			// @ts-expect-error test cleanup
+			delete globalThis.localStorage;
+		}
+	}
+});

@@ -28,15 +28,16 @@ struct JsonRpcResponse {
     error: Option<Value>,
 }
 
-/// Ensures every spawned MCP tool call emits a JSON-RPC response even if the task unwinds.
+/// Ensures every spawned MCP tool call emits a JSON-RPC response via a pre-reserved
+/// bounded channel slot even if the task unwinds.
 struct ResponseGuard {
-    tx: mpsc::UnboundedSender<String>,
+    permit: Option<mpsc::OwnedPermit<String>>,
     req_id: Option<Value>,
 }
 
 impl ResponseGuard {
     fn send_result(mut self, result: Value) {
-        if let Some(id) = self.req_id.take() {
+        if let (Some(permit), Some(id)) = (self.permit.take(), self.req_id.take()) {
             let response = JsonRpcResponse {
                 jsonrpc: "2.0",
                 id,
@@ -44,7 +45,7 @@ impl ResponseGuard {
                 error: None,
             };
             if let Ok(serialized) = serde_json::to_string(&response) {
-                let _ = self.tx.send(serialized);
+                permit.send(serialized);
             }
         }
     }
@@ -52,7 +53,7 @@ impl ResponseGuard {
 
 impl Drop for ResponseGuard {
     fn drop(&mut self) {
-        if let Some(id) = self.req_id.take() {
+        if let (Some(permit), Some(id)) = (self.permit.take(), self.req_id.take()) {
             let err = JsonRpcResponse {
                 jsonrpc: "2.0",
                 id,
@@ -63,7 +64,7 @@ impl Drop for ResponseGuard {
                 })),
             };
             if let Ok(serialized) = serde_json::to_string(&err) {
-                let _ = self.tx.send(serialized);
+                permit.send(serialized);
             }
         }
     }
@@ -97,37 +98,44 @@ fn handle_revue_rules(config_path: Option<&str>) -> Value {
     }
 }
 
+const STDOUT_QUEUE_CAPACITY: usize = 64;
+
 pub async fn run_mcp_server(config_path: Option<&str>) -> Result<()> {
     crate::sandbox::set_config_path(config_path);
     let stdin = tokio::io::stdin();
     let mut reader = BufReader::new(stdin).lines();
 
-    // Serialize all outgoing JSON-RPC frames through a single writer task so concurrent
-    // review completions and prompt `ping` replies never interleave on stdout.
-    let (out_tx, mut out_rx) = mpsc::unbounded_channel::<String>();
+    // Serialize all outgoing JSON-RPC frames through a bounded channel and single writer task
+    // so concurrent responses never interleave and a stalled stdout applies backpressure.
+    let (out_tx, mut out_rx) = mpsc::channel::<String>(STDOUT_QUEUE_CAPACITY);
     let writer_handle = tokio::spawn(async move {
         let mut stdout = tokio::io::stdout();
         while let Some(frame) = out_rx.recv().await {
-            if stdout.write_all(frame.as_bytes()).await.is_err()
-                || stdout.write_all(b"\n").await.is_err()
-                || stdout.flush().await.is_err()
-            {
-                break;
-            }
+            stdout.write_all(frame.as_bytes()).await?;
+            stdout.write_all(b"\n").await?;
+            stdout.flush().await?;
         }
+        Ok::<(), std::io::Error>(())
     });
 
     let mut in_flight: JoinSet<()> = JoinSet::new();
     let review_semaphore = Arc::new(Semaphore::new(MAX_CONCURRENT_MCP_REVIEWS));
     let owned_config_path = config_path.map(str::to_string);
 
-    while let Ok(Some(line)) = reader.next_line().await {
+    loop {
         // Reap finished background review tasks opportunistically.
         while in_flight.try_join_next().is_some() {}
-        if out_tx.is_closed() {
-            in_flight.abort_all();
+
+        let next = tokio::select! {
+            _ = out_tx.closed() => {
+                in_flight.abort_all();
+                break;
+            }
+            line = reader.next_line() => line,
+        };
+        let Ok(Some(line)) = next else {
             break;
-        }
+        };
 
         let trimmed = line.trim();
         if trimmed.is_empty() {
@@ -142,7 +150,7 @@ pub async fn run_mcp_server(config_path: Option<&str>) -> Result<()> {
                     "id": null,
                     "error": { "code": -32700, "message": format!("Parse error: {}", e) }
                 });
-                if out_tx.send(err_resp.to_string()).is_err() {
+                if out_tx.send(err_resp.to_string()).await.is_err() {
                     in_flight.abort_all();
                     break;
                 }
@@ -227,15 +235,18 @@ pub async fn run_mcp_server(config_path: Option<&str>) -> Result<()> {
                                 "isError": true
                             }))
                         } else {
-                            // Run reviews off the stdin loop so `ping` and other requests stay responsive,
-                            // while bounding concurrent LLM executions via `review_semaphore`.
-                            let tx = out_tx.clone();
+                            // Reserve a bounded stdout slot up front so even a panic Drop guard can
+                            // deliver an error response without awaiting or allocating unboundedly.
+                            let Ok(permit) = out_tx.clone().reserve_owned().await else {
+                                in_flight.abort_all();
+                                break;
+                            };
                             let cfg_path = owned_config_path.clone();
                             let req_id = id.clone();
                             let sem = review_semaphore.clone();
                             in_flight.spawn(async move {
                                 let guard = ResponseGuard {
-                                    tx,
+                                    permit: Some(permit),
                                     req_id: Some(req_id),
                                 };
                                 let Ok(_permit) = sem.acquire_owned().await else {
@@ -291,7 +302,7 @@ pub async fn run_mcp_server(config_path: Option<&str>) -> Result<()> {
                         "id": id,
                         "error": { "code": -32601, "message": format!("Method not found: {}", req.method) }
                     });
-                    if out_tx.send(err_resp.to_string()).is_err() {
+                    if out_tx.send(err_resp.to_string()).await.is_err() {
                         in_flight.abort_all();
                         break;
                     }
@@ -307,7 +318,11 @@ pub async fn run_mcp_server(config_path: Option<&str>) -> Result<()> {
                 result: Some(result),
                 error: None,
             };
-            if out_tx.send(serde_json::to_string(&response)?).is_err() {
+            if out_tx
+                .send(serde_json::to_string(&response)?)
+                .await
+                .is_err()
+            {
                 in_flight.abort_all();
                 break;
             }
@@ -326,7 +341,9 @@ pub async fn run_mcp_server(config_path: Option<&str>) -> Result<()> {
         }
     }
     drop(out_tx);
-    let _ = writer_handle.await;
+    writer_handle
+        .await
+        .map_err(|e| anyhow::anyhow!("MCP stdout writer task panicked: {e}"))??;
 
     Ok(())
 }

@@ -208,6 +208,18 @@ pub(crate) async fn get_reviews(
 
     let cfg = RevueConfig::find_and_load(state.config_path.as_deref()).unwrap_or_default();
 
+    let db_reviews = match db.list_recent_reviews(50).await {
+        Ok(list) => list,
+        Err(err) => {
+            warn!(
+                "Failed to query recent reviews from DB; returning full in-memory cache: {}",
+                err
+            );
+            let reviews = state.reviews.read().await;
+            return Json(reviews.clone()).into_response();
+        }
+    };
+
     let mut records: Vec<ReviewRecord> = Vec::new();
     let in_memory_records: Vec<ReviewRecord> = {
         let reviews = state.reviews.read().await;
@@ -219,55 +231,50 @@ pub(crate) async fn get_reviews(
     };
     records.extend(in_memory_records.iter().cloned());
 
-    if let Ok(db_reviews) = db.list_recent_reviews(50).await {
-        let repos: Vec<String> = db_reviews.iter().map(|r| r.repo.clone()).collect();
-        let feedback_map = db
-            .feedback_lookup_for_repos(&repos)
-            .await
-            .unwrap_or_default();
-        for r in db_reviews {
-            if in_memory_records.iter().any(|rec| {
-                rec.status == "running" && rec.repo == r.repo && rec.pr_number == r.pr_number as u64
-            }) {
-                continue;
-            }
-            let mut findings: Vec<Finding> =
-                serde_json::from_str(&r.findings_json).unwrap_or_else(|err| {
-                    warn!("Failed to parse findings for review {}: {}", r.id, err);
-                    Vec::new()
-                });
-            for finding in &mut findings {
-                if finding.feedback.is_none()
-                    && let Some(fb) = feedback_map.get(&(
-                        r.repo.clone(),
-                        finding.file.clone(),
-                        finding.title.clone(),
-                    ))
-                {
-                    finding.feedback = Some(fb.clone());
-                }
-            }
-            records.push(ReviewRecord {
-                id: r.id.to_string(),
-                repo: r.repo.clone(),
-                pr_number: r.pr_number as u64,
-                title: Some(r.title),
-                status: r.status,
-                pass1_candidates: r.pass1_candidates as u32,
-                pass2_verified: r.verified_findings as u32,
-                duration_secs: (r.duration_ms / 1000) as u64,
-                provider_used: r.provider_used,
-                created_at: r.created_at,
-                summary: r.summary,
-                forge: if is_forgejo_target(&cfg, &r.repo) {
-                    "forgejo".to_string()
-                } else {
-                    "github".to_string()
-                },
-                findings,
-                persisted: true,
-            });
+    let repos: Vec<String> = db_reviews.iter().map(|r| r.repo.clone()).collect();
+    let feedback_map = db
+        .feedback_lookup_for_repos(&repos)
+        .await
+        .unwrap_or_default();
+    for r in db_reviews {
+        if in_memory_records.iter().any(|rec| {
+            rec.status == "running" && rec.repo == r.repo && rec.pr_number == r.pr_number as u64
+        }) {
+            continue;
         }
+        let mut findings: Vec<Finding> =
+            serde_json::from_str(&r.findings_json).unwrap_or_else(|err| {
+                warn!("Failed to parse findings for review {}: {}", r.id, err);
+                Vec::new()
+            });
+        for finding in &mut findings {
+            if finding.feedback.is_none()
+                && let Some(fb) =
+                    feedback_map.get(&(r.repo.clone(), finding.file.clone(), finding.title.clone()))
+            {
+                finding.feedback = Some(fb.clone());
+            }
+        }
+        records.push(ReviewRecord {
+            id: r.id.to_string(),
+            repo: r.repo.clone(),
+            pr_number: r.pr_number as u64,
+            title: Some(r.title),
+            status: r.status,
+            pass1_candidates: r.pass1_candidates as u32,
+            pass2_verified: r.verified_findings as u32,
+            duration_secs: (r.duration_ms / 1000) as u64,
+            provider_used: r.provider_used,
+            created_at: r.created_at,
+            summary: r.summary,
+            forge: if is_forgejo_target(&cfg, &r.repo) {
+                "forgejo".to_string()
+            } else {
+                "github".to_string()
+            },
+            findings,
+            persisted: true,
+        });
     }
 
     if records.is_empty() {
@@ -430,24 +437,45 @@ pub(crate) async fn delete_feedback_entry(
                 .into_response(),
         }
     } else {
-        let mut feedback = state.feedback.write().await;
-        let before = feedback.len();
-        feedback.retain(|entry| entry.id != req.id);
-        if feedback.len() < before {
-            (
-                StatusCode::OK,
-                Json(serde_json::json!({ "status": "success", "message": "Feedback deleted" })),
-            )
-                .into_response()
-        } else {
-            (
-                StatusCode::NOT_FOUND,
-                Json(
-                    serde_json::json!({ "status": "not_found", "message": "Feedback ID not found" }),
-                ),
-            )
-                .into_response()
+        let removed_and_replacement = {
+            let mut feedback = state.feedback.write().await;
+            let Some(pos) = feedback.iter().position(|entry| entry.id == req.id) else {
+                return (
+                    StatusCode::NOT_FOUND,
+                    Json(
+                        serde_json::json!({ "status": "not_found", "message": "Feedback ID not found" }),
+                    ),
+                )
+                    .into_response();
+            };
+            let removed = feedback.remove(pos);
+            // `feedback` is stored newest-first, so the first remaining match is the active status.
+            let replacement = feedback
+                .iter()
+                .find(|entry| {
+                    entry.repo == removed.repo
+                        && entry.file_path == removed.file_path
+                        && entry.issue_title == removed.issue_title
+                })
+                .map(|entry| entry.feedback_type.clone());
+            (removed, replacement)
+        };
+        let (removed, replacement) = removed_and_replacement;
+        let mut reviews = state.reviews.write().await;
+        for review in reviews.iter_mut() {
+            if review.repo == removed.repo {
+                for finding in review.findings.iter_mut() {
+                    if finding.file == removed.file_path && finding.title == removed.issue_title {
+                        finding.feedback = replacement.clone();
+                    }
+                }
+            }
         }
+        (
+            StatusCode::OK,
+            Json(serde_json::json!({ "status": "success", "message": "Feedback deleted" })),
+        )
+            .into_response()
     }
 }
 
@@ -508,7 +536,8 @@ pub(crate) async fn handle_synthesize_rule(
         }
     };
 
-    let normalized_repo = match normalize_repo_slug(&req.repo, &config) {
+    let trimmed_repo = req.repo.trim().to_string();
+    let normalized_repo = match normalize_repo_slug(&trimmed_repo, &config) {
         Ok(r) => r,
         Err(err_msg) => {
             return (
@@ -528,9 +557,18 @@ pub(crate) async fn handle_synthesize_rule(
                 .into_response();
         }
     };
-    req.repo = normalized_repo;
 
-    if req.commit && crate::synthesizer::resolve_repo_root(&req.repo).is_none() {
+    // Preserve a validated host-qualified slug when it resolves a local workspace checkout
+    // (e.g. $REVUE_WORKSPACE_ROOT/git.example.com/owner/repo); otherwise use canonical owner/repo.
+    let resolved_checkout_repo = if crate::synthesizer::resolve_repo_root(&trimmed_repo).is_some() {
+        Some(trimmed_repo)
+    } else if crate::synthesizer::resolve_repo_root(&normalized_repo).is_some() {
+        Some(normalized_repo.clone())
+    } else {
+        None
+    };
+
+    if req.commit && resolved_checkout_repo.is_none() {
         return (
             StatusCode::FORBIDDEN,
             Json(crate::synthesizer::RuleSynthesizeResponse {
@@ -547,6 +585,7 @@ pub(crate) async fn handle_synthesize_rule(
         )
             .into_response();
     }
+    req.repo = resolved_checkout_repo.unwrap_or(normalized_repo);
 
     let chain = crate::reviewer::build_provider_chain(&config);
     let resp = crate::synthesizer::synthesize_rule(req, &chain).await;

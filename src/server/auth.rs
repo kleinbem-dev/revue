@@ -68,10 +68,19 @@ pub(crate) fn normalize_repo_slug(
     };
 
     let host_matches = match config.forge.r#type.trim().to_ascii_lowercase().as_str() {
-        "github" => configured_host
-            .as_deref()
-            .unwrap_or("github.com")
-            .eq_ignore_ascii_case(supplied_host),
+        // GitHubClient targets api.github.com / github.com; reject custom forge.url hosts
+        // instead of accepting a host-qualified slug and silently sending requests to github.com.
+        "github" => match configured_host.as_deref() {
+            None => supplied_host.eq_ignore_ascii_case("github.com"),
+            Some(h) if h.eq_ignore_ascii_case("github.com") => {
+                supplied_host.eq_ignore_ascii_case("github.com")
+            }
+            Some(_) => {
+                return Err(
+                    "Custom forge.url hosts are not supported for forge.type='github'; only github.com is supported",
+                );
+            }
+        },
         "forgejo" | "gitea" => configured_host
             .as_deref()
             .is_some_and(|h| h.eq_ignore_ascii_case(supplied_host)),
@@ -293,10 +302,7 @@ mod tests {
         let mut ghe_cfg = crate::config::RevueConfig::default();
         ghe_cfg.forge.r#type = "github".to_string();
         ghe_cfg.forge.url = "https://github.corp.example".to_string();
-        assert_eq!(
-            normalize_repo_slug("github.corp.example/owner/repo", &ghe_cfg),
-            Ok("owner/repo".to_string())
-        );
+        assert!(normalize_repo_slug("github.corp.example/owner/repo", &ghe_cfg).is_err());
         assert!(normalize_repo_slug("github.com/owner/repo", &ghe_cfg).is_err());
 
         let mut bad_url_cfg = crate::config::RevueConfig::default();

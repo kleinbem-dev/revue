@@ -142,7 +142,10 @@ impl ServerState {
             db,
             reviews: Arc::new(RwLock::new(Vec::new())),
             feedback: Arc::new(RwLock::new(Vec::new())),
-            feedback_seq: Arc::new(AtomicI64::new(1)),
+            // Seed from wall-clock milliseconds so memory-mode handles do not collide across restarts.
+            feedback_seq: Arc::new(AtomicI64::new(
+                jiff::Timestamp::now().as_millisecond().max(1),
+            )),
             manual_review_seq: Arc::new(AtomicU64::new(1)),
             review_semaphore: Arc::new(Semaphore::new(MAX_CONCURRENT_REVIEWS)),
             in_flight_reviews: Arc::new(Mutex::new(HashMap::new())),

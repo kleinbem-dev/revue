@@ -645,13 +645,41 @@ mod tests {
     #[tokio::test]
     async fn memory_mode_feedback_can_be_recorded_listed_and_deleted() {
         let state = Arc::new(ServerState::new(None, None, None, false, None));
+        {
+            let mut reviews = state.reviews.write().await;
+            reviews.push(ReviewRecord {
+                id: "mem-1".to_string(),
+                repo: "owner/repo".to_string(),
+                pr_number: 5,
+                title: Some("test".to_string()),
+                status: "completed".to_string(),
+                pass1_candidates: 1,
+                pass2_verified: 1,
+                duration_secs: 1,
+                provider_used: "mock".to_string(),
+                created_at: crate::db::now_rfc3339(),
+                summary: "test".to_string(),
+                forge: "github".to_string(),
+                findings: vec![Finding {
+                    file: "src/lib.rs".to_string(),
+                    line: 10,
+                    severity: "warning".to_string(),
+                    title: "False alarm".to_string(),
+                    body: "test".to_string(),
+                    snippet: None,
+                    confidence: Some(9),
+                    feedback: None,
+                }],
+                persisted: false,
+            });
+        }
         let addr = axum::extract::ConnectInfo("127.0.0.1:12345".parse().unwrap());
         let create = record_finding_feedback(
             State(state.clone()),
             axum::http::HeaderMap::new(),
             addr,
             axum::Json(FeedbackRequest {
-                review_id: None,
+                review_id: Some("mem-1".to_string()),
                 repo: "owner/repo".to_string(),
                 file_path: "src/lib.rs".to_string(),
                 issue_title: "False alarm".to_string(),
@@ -661,6 +689,12 @@ mod tests {
         )
         .await;
         assert_eq!(create.status(), axum::http::StatusCode::OK);
+        assert_eq!(
+            state.reviews.read().await[0].findings[0]
+                .feedback
+                .as_deref(),
+            Some("false_positive")
+        );
 
         let list_res =
             get_all_feedback(State(state.clone()), axum::http::HeaderMap::new(), addr).await;
@@ -680,6 +714,7 @@ mod tests {
         )
         .await;
         assert_eq!(del.status(), axum::http::StatusCode::OK);
+        assert_eq!(state.reviews.read().await[0].findings[0].feedback, None);
 
         let del_missing = delete_feedback_entry(
             State(state),

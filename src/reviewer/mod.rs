@@ -179,14 +179,18 @@ pub fn is_forgejo_target(config: &RevueConfig, repo: &str) -> bool {
         "github" => false,
         _ => {
             let url = config.forge.url.trim();
+            let url_is_non_github = !url.is_empty()
+                && reqwest::Url::parse(url)
+                    .ok()
+                    .and_then(|u| u.host_str().map(str::to_ascii_lowercase))
+                    .map(|h| h != "github.com" && !h.ends_with(".github.com"))
+                    .unwrap_or_else(|| !url.contains("github.com"));
             let host = repo
                 .split('/')
                 .next()
                 .filter(|_| repo.matches('/').count() >= 2)
                 .unwrap_or("");
-            (!url.is_empty() && !url.contains("github.com"))
-                || host.starts_with("git.")
-                || host.starts_with("forgejo.")
+            url_is_non_github || host.starts_with("git.") || host.starts_with("forgejo.")
         }
     }
 }
