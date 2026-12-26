@@ -131,11 +131,18 @@ pub async fn run_mcp_server(config_path: Option<&str>) -> Result<()> {
                 in_flight.abort_all();
                 break;
             }
+            Some(_) = in_flight.join_next(), if !in_flight.is_empty() => {
+                continue;
+            }
             line = reader.next_line() => line,
         };
         let Ok(Some(line)) = next else {
             break;
         };
+
+        // Reap any tasks that completed concurrently with receiving the next line
+        // so finished tasks never count against MAX_IN_FLIGHT_MCP_REVIEWS.
+        while in_flight.try_join_next().is_some() {}
 
         let trimmed = line.trim();
         if trimmed.is_empty() {
