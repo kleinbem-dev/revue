@@ -45,6 +45,23 @@ fn severity_rank(sev: &str) -> Option<u8> {
     }
 }
 
+fn qualifying_target_issues<'a>(
+    issues: &'a [revue::reviewer::ReviewIssue],
+    fixture: &EvalFixture,
+) -> Vec<&'a revue::reviewer::ReviewIssue> {
+    let min_rank = fixture
+        .expected_min_severity
+        .as_deref()
+        .map(|s| severity_rank(s).unwrap_or_else(|| panic!("unknown expected_min_severity `{s}`")))
+        .unwrap_or(1);
+    issues
+        .iter()
+        .filter(|i| {
+            i.file == fixture.expected_file && severity_rank(&i.severity).unwrap_or(0) >= min_rank
+        })
+        .collect()
+}
+
 fn load_eval_fixtures() -> Vec<EvalFixture> {
     let fixtures_dir = Path::new("tests/fixtures/eval");
     assert!(fixtures_dir.exists(), "eval fixtures directory must exist");
@@ -317,12 +334,6 @@ async fn test_eval_benchmark_pipeline_replay_scorecard() {
         }
 
         let is_trap = fixture.expected_type == "false_positive_trap" || fixture.expected_dismissal;
-        let matching_target_issues: Vec<_> = result
-            .issues
-            .iter()
-            .filter(|i| i.file == fixture.expected_file)
-            .collect();
-
         total_verified_findings += result.issues.len();
 
         if is_trap {
@@ -343,23 +354,10 @@ async fn test_eval_benchmark_pipeline_replay_scorecard() {
             }
         } else {
             total_true_positives += 1;
-            let min_rank = fixture
-                .expected_min_severity
-                .as_deref()
-                .map(|s| {
-                    severity_rank(s)
-                        .unwrap_or_else(|| panic!("unknown expected_min_severity `{s}`"))
-                })
-                .unwrap_or(1);
-            let qualifying_count = matching_target_issues
-                .iter()
-                .filter(|i| severity_rank(&i.severity).unwrap_or(0) >= min_rank)
-                .count();
-            true_positive_findings += qualifying_count;
-            let caught = qualifying_count > 0;
-            if caught {
+            let qualifying_issues = qualifying_target_issues(&result.issues, &fixture);
+            true_positive_findings += qualifying_issues.len();
+            if let Some(top_issue) = qualifying_issues.first() {
                 detected_true_positives += 1;
-                let top_issue = matching_target_issues[0];
                 println!(
                     "  ✔ [BUG CAUGHT]      {:<38} -> {} [{}] (conf: {})",
                     fixture.id,
@@ -652,11 +650,6 @@ async fn test_eval_live_ollama_benchmark() {
                 let is_trap =
                     fixture.expected_type == "false_positive_trap" || fixture.expected_dismissal;
                 total_verified_findings += res.issues.len();
-                let target_issues = res
-                    .issues
-                    .iter()
-                    .filter(|i| i.file == fixture.expected_file)
-                    .count();
                 if is_trap {
                     traps += 1;
                     if res.issues.is_empty() {
@@ -670,9 +663,10 @@ async fn test_eval_live_ollama_benchmark() {
                         );
                     }
                 } else {
+                    let qualifying_count = qualifying_target_issues(&res.issues, &fixture).len();
                     true_positives += 1;
-                    true_positive_findings += target_issues;
-                    if target_issues > 0 {
+                    true_positive_findings += qualifying_count;
+                    if qualifying_count > 0 {
                         caught += 1;
                         println!("  ✔ [LIVE BUG CAUGHT]     {:<38}", fixture.id);
                     } else {
