@@ -71,10 +71,11 @@
 		border-radius: var(--ui-radius-sm);
 		font-size: var(--ui-text-sm);
 		font-weight: 600;
-		transition: background 0.15s ease;
+		transition: background 0.15s ease, color 0.15s ease;
 	}
 	a:hover {
 		background: var(--color-accent-soft);
+		color: var(--color-accent-soft-fg);
 	}
 	.reset-btn {
 		background: var(--color-status-danger-soft);
