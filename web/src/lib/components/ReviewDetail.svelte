@@ -524,7 +524,7 @@ Please review this file, apply the recommended fix or architectural adjustment, 
 		border-radius: var(--ui-radius-full);
 		text-transform: uppercase;
 		background: var(--color-surface-high);
-		color: var(--color-muted);
+		color: var(--color-fg);
 	}
 
 	.forge-tag.forgejo {
@@ -598,7 +598,7 @@ Please review this file, apply the recommended fix or architectural adjustment, 
 	}
 
 	.hero-val.rate {
-		color: var(--color-accent);
+		color: var(--color-accent-soft-fg);
 	}
 
 	.delta-bar-wrap {
@@ -789,7 +789,7 @@ Please review this file, apply the recommended fix or architectural adjustment, 
 		font-size: var(--ui-text-xs);
 		font-weight: 600;
 		background: var(--color-surface-high);
-		color: var(--color-muted);
+		color: var(--color-fg);
 		padding: 0.2rem 0.55rem;
 		border-radius: var(--ui-radius-full);
 	}
@@ -836,7 +836,7 @@ Please review this file, apply the recommended fix or architectural adjustment, 
 		border-bottom: 1px solid var(--color-line);
 		font-size: var(--ui-text-xs);
 		font-weight: 600;
-		color: var(--color-muted);
+		color: var(--color-fg);
 	}
 
 	.snippet {

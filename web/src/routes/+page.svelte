@@ -514,7 +514,7 @@
 
 	.toggle-btn.active {
 		background: var(--color-surface-high);
-		color: var(--color-accent);
+		color: var(--color-accent-soft-fg);
 		box-shadow: var(--shadow-elevation-1);
 	}
 
@@ -704,7 +704,7 @@
 		border-radius: var(--ui-radius-xs);
 		text-transform: uppercase;
 		background: var(--color-surface-high);
-		color: var(--color-muted);
+		color: var(--color-fg);
 	}
 
 	.forge-pill.forgejo {
@@ -715,7 +715,7 @@
 	.diff-chip {
 		font-size: var(--ui-text-xs);
 		font-family: var(--font-mono);
-		color: var(--color-muted);
+		color: var(--color-fg);
 		background: var(--color-surface-high);
 		padding: 0.1rem 0.4rem;
 		border-radius: var(--ui-radius-xs);
@@ -725,7 +725,7 @@
 	.card-pr-name {
 		font-size: var(--ui-text-sm);
 		font-weight: 600;
-		color: var(--color-accent);
+		color: var(--color-accent-soft-fg);
 		letter-spacing: -0.01em;
 	}
 
@@ -790,7 +790,7 @@
 	.card-action-btn {
 		font-size: var(--ui-text-xs);
 		font-weight: 600;
-		color: var(--color-accent);
+		color: var(--color-accent-soft-fg);
 		display: flex;
 		align-items: center;
 		gap: 0.25rem;
@@ -817,7 +817,7 @@
 	.reviews-table th {
 		background: var(--color-surface-high);
 		padding: 0.85rem 1.15rem;
-		color: var(--color-muted);
+		color: var(--color-fg);
 		font-weight: 600;
 		border-bottom: 1px solid var(--color-line);
 	}
@@ -847,7 +847,7 @@
 
 	.repo-pr {
 		font-weight: 600;
-		color: var(--color-accent);
+		color: var(--color-accent-soft-fg);
 	}
 
 	.title-preview {
@@ -869,7 +869,7 @@
 
 	.badge.pending {
 		background: var(--color-surface-high);
-		color: var(--color-muted);
+		color: var(--color-fg);
 		border: 1px solid var(--color-outline);
 	}
 
@@ -921,7 +921,7 @@
 
 	.view-btn:hover {
 		border-color: var(--color-accent);
-		color: var(--color-accent);
+		color: var(--color-accent-soft-fg);
 	}
 
 	.empty {
