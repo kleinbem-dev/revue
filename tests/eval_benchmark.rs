@@ -4,7 +4,7 @@ use revue::config::RevueConfig;
 use revue::diff::ParsedDiff;
 use revue::forges::PrMetadata;
 use revue::providers::{Provider, ProviderChain};
-use revue::reviewer::execute_review_pipeline;
+use revue::reviewer::{PipelineContext, execute_review_pipeline};
 use serde::Deserialize;
 use std::fs;
 use std::path::Path;
@@ -13,7 +13,6 @@ use tokio::sync::Mutex;
 
 /// Labelled ground truth review evaluation fixture.
 #[derive(Debug, Clone, Deserialize)]
-#[allow(dead_code)]
 struct EvalFixture {
     id: String,
     name: String,
@@ -22,8 +21,6 @@ struct EvalFixture {
     expected_type: String, // "true_positive", "false_positive_trap", "intent_violation"
     #[serde(default)]
     expected_file: String,
-    #[serde(default)]
-    expected_category: Option<String>,
     #[serde(default)]
     expected_min_severity: Option<String>,
     #[serde(default)]
@@ -203,11 +200,10 @@ async fn test_eval_benchmark_pipeline_replay_scorecard() {
             &diff,
             &config,
             &chain,
-            &[],
-            None,
-            None,
-            fixture.intent.as_ref(),
-            &[],
+            &PipelineContext {
+                intent: fixture.intent.as_ref(),
+                ..Default::default()
+            },
         )
         .await
         .expect("pipeline execution succeeded");
@@ -371,11 +367,10 @@ async fn test_eval_live_ollama_benchmark() {
             &diff,
             &config,
             &chain,
-            &[],
-            None,
-            None,
-            fixture.intent.as_ref(),
-            &[],
+            &PipelineContext {
+                intent: fixture.intent.as_ref(),
+                ..Default::default()
+            },
         )
         .await
         {
