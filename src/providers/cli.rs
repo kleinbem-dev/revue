@@ -172,7 +172,10 @@ impl EmptyDir {
     pub fn new(prefix: &str) -> Result<Self> {
         let mut fallbacks = Vec::new();
         if let Some(runtime_dir) = std::env::var_os("XDG_RUNTIME_DIR") {
-            fallbacks.push(PathBuf::from(runtime_dir));
+            let path = PathBuf::from(runtime_dir);
+            if path.is_absolute() {
+                fallbacks.push(path);
+            }
         }
         #[cfg(unix)]
         fallbacks.push(PathBuf::from("/tmp"));
@@ -188,7 +191,8 @@ impl EmptyDir {
             return Self::new_in(prefix, temp_dir);
         }
         for candidate in fallbacks {
-            if candidate.is_dir()
+            if candidate.is_absolute()
+                && candidate.is_dir()
                 && !is_inside_checkout(candidate)
                 && let Ok(dir) = Self::new_in(prefix, candidate)
             {
