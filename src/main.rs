@@ -57,9 +57,9 @@ enum Commands {
 
     /// Run the webhook daemon for Forgejo and GitHub
     Daemon {
-        /// Address to bind the HTTP webhook listener
-        #[arg(short, long, default_value = "127.0.0.1:8383")]
-        listen: String,
+        /// Address to bind the HTTP webhook listener (overrides server.bind; defaults to 127.0.0.1:8383)
+        #[arg(short, long)]
+        listen: Option<String>,
 
         /// Webhook HMAC secret for signature verification (or set REVUE_WEBHOOK_SECRET)
         #[arg(long, env = "REVUE_WEBHOOK_SECRET")]
@@ -100,7 +100,7 @@ enum Commands {
         title: String,
 
         /// Finding comment/explanation
-        #[arg(short, long)]
+        #[arg(long)]
         comment: String,
 
         /// Relevant code snippet
@@ -117,10 +117,13 @@ enum Commands {
 #[tokio::main]
 async fn main() -> Result<()> {
     // Keep stdout clean for `revue mcp` JSON-RPC frames and `--format json` output.
+    // Respect `NO_COLOR` (https://no-color.org) even when stderr is a terminal.
+    let use_ansi = std::io::stderr().is_terminal()
+        && std::env::var_os("NO_COLOR").is_none_or(|v| v.is_empty());
     tracing_subscriber::fmt()
         .with_writer(std::io::stderr)
         // No colour codes in the journal or a redirected log.
-        .with_ansi(std::io::stderr().is_terminal())
+        .with_ansi(use_ansi)
         .with_env_filter(
             tracing_subscriber::EnvFilter::try_from_default_env()
                 .unwrap_or_else(|_| "revue=info,nix_revue=info,tower_http=info".into()),
@@ -128,6 +131,7 @@ async fn main() -> Result<()> {
         .init();
 
     let cli = Cli::parse();
+    revue::sandbox::set_config_path(cli.config.as_deref());
 
     match cli.command {
         Commands::Init { force } => {
@@ -147,9 +151,9 @@ async fn main() -> Result<()> {
             repo,
             dry_run,
         } => {
-            let db = crate::db::DbPool::connect(&crate::db::default_database_url())
-                .await
-                .ok();
+            let db_url = crate::db::default_database_url();
+            revue::sandbox::set_database_url(&db_url);
+            let db = crate::db::DbPool::connect(&db_url).await.ok();
             reviewer::run_pr_review(
                 index,
                 repo.as_deref(),
@@ -169,7 +173,7 @@ async fn main() -> Result<()> {
         } => {
             info!("Starting revue daemon");
             server::run_daemon(
-                &listen,
+                listen.as_deref(),
                 cli.config.as_deref(),
                 webhook_secret.as_deref(),
                 static_dir.as_deref(),
@@ -220,4 +224,15 @@ async fn main() -> Result<()> {
     }
 
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use clap::CommandFactory;
+
+    #[test]
+    fn cli_definition_has_no_conflicting_flags() {
+        Cli::command().debug_assert();
+    }
 }

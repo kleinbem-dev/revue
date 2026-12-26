@@ -16,14 +16,14 @@ pub fn now_rfc3339() -> String {
 
 #[derive(Clone)]
 pub enum DbPool {
-    Sqlite(SqlitePool),
+    Sqlite { pool: SqlitePool, persistent: bool },
     Postgres(PgPool),
 }
 
 macro_rules! dispatch_pool {
     ($self:expr, $pool:ident => $body:expr) => {
         match $self {
-            DbPool::Sqlite($pool) => $body,
+            DbPool::Sqlite { pool: $pool, .. } => $body,
             DbPool::Postgres($pool) => $body,
         }
     };
@@ -111,16 +111,11 @@ pub fn default_database_url() -> String {
 
 impl DbPool {
     /// Whether stored data survives a restart: false for an in-memory SQLite database.
+    /// Determined once at connect time so transient query errors cannot misclassify storage.
     pub async fn is_persistent(&self) -> bool {
         match self {
             DbPool::Postgres(_) => true,
-            // SQLite reports an empty file name for an in-memory main database.
-            DbPool::Sqlite(pool) => sqlx::query_scalar::<_, String>(
-                "SELECT file FROM pragma_database_list WHERE name = 'main'",
-            )
-            .fetch_one(pool)
-            .await
-            .is_ok_and(|file| !file.is_empty()),
+            DbPool::Sqlite { persistent, .. } => *persistent,
         }
     }
 
@@ -143,8 +138,15 @@ impl DbPool {
                 .await
                 .context("Failed to connect to SQLite database")?;
             Self::init_sqlite(&pool).await?;
+            // SQLite reports an empty file name for an in-memory main database.
+            let db_file: String =
+                sqlx::query_scalar("SELECT file FROM pragma_database_list WHERE name = 'main'")
+                    .fetch_one(&pool)
+                    .await
+                    .context("Failed to determine SQLite storage backing")?;
+            let persistent = !db_file.is_empty();
             info!("SQLite database initialized with WAL mode");
-            Ok(DbPool::Sqlite(pool))
+            Ok(DbPool::Sqlite { pool, persistent })
         }
     }
 
@@ -584,7 +586,10 @@ mod tests {
         .unwrap();
 
         DbPool::init_sqlite(&pool).await.unwrap();
-        let db = DbPool::Sqlite(pool);
+        let db = DbPool::Sqlite {
+            pool,
+            persistent: false,
+        };
         let id = db
             .record_review(&NewReviewRecord {
                 repo: "owner/legacy",

@@ -102,9 +102,21 @@ fn build_api_router(state: Arc<ServerState>, cors: CorsLayer) -> Router {
         .with_state(state)
 }
 
+fn resolve_bind_addr(cli_listen: Option<&str>, config_bind: &str) -> String {
+    cli_listen
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .or_else(|| {
+            let trimmed = config_bind.trim();
+            (!trimmed.is_empty()).then_some(trimmed)
+        })
+        .unwrap_or("127.0.0.1:8383")
+        .to_string()
+}
+
 /// Starts the HTTP daemon serving the review API, web dashboard, and webhook receiver.
 pub async fn run_daemon(
-    listen: &str,
+    listen: Option<&str>,
     config_path: Option<&str>,
     webhook_secret: Option<&str>,
     static_dir: Option<&str>,
@@ -112,7 +124,12 @@ pub async fn run_daemon(
     api_key: Option<&str>,
     insecure_webhooks: bool,
 ) -> Result<()> {
-    let loaded_cfg = RevueConfig::find_and_load(config_path).ok();
+    let loaded_cfg =
+        RevueConfig::find_and_load(config_path).with_context(|| match config_path {
+            Some(path) => format!("Failed to load configuration from '{path}'"),
+            None => "Failed to load configuration".to_string(),
+        })?;
+    let bind_addr = resolve_bind_addr(listen, &loaded_cfg.server.bind);
     let non_blank = |s: &str| !s.trim().is_empty();
 
     let resolved_secret = webhook_secret
@@ -120,8 +137,9 @@ pub async fn run_daemon(
         .map(str::to_string)
         .or_else(|| {
             loaded_cfg
-                .as_ref()
-                .and_then(|c| c.forge.webhook_secret.clone())
+                .forge
+                .webhook_secret
+                .clone()
                 .filter(|s| non_blank(s))
         })
         .or_else(|| {
@@ -130,11 +148,7 @@ pub async fn run_daemon(
                 .filter(|s| non_blank(s))
         });
 
-    let resolved_insecure = insecure_webhooks
-        || loaded_cfg
-            .as_ref()
-            .map(|c| c.server.insecure_webhooks)
-            .unwrap_or(false);
+    let resolved_insecure = insecure_webhooks || loaded_cfg.server.insecure_webhooks;
 
     if resolved_secret.is_some() {
         info!("Webhook HMAC-SHA256 signature verification is ENABLED");
@@ -151,12 +165,7 @@ pub async fn run_daemon(
     let resolved_api_key = api_key
         .filter(|k| non_blank(k))
         .map(str::to_string)
-        .or_else(|| {
-            loaded_cfg
-                .as_ref()
-                .and_then(|c| c.server.api_key.clone())
-                .filter(|k| non_blank(k))
-        })
+        .or_else(|| loaded_cfg.server.api_key.clone().filter(|k| non_blank(k)))
         .or_else(|| std::env::var("REVUE_API_KEY").ok().filter(|k| non_blank(k)));
 
     if resolved_api_key.is_some() {
@@ -179,11 +188,9 @@ pub async fn run_daemon(
     ));
 
     let mut allowed_origins: Vec<HeaderValue> = Vec::new();
-    if let Some(cfg) = &loaded_cfg {
-        for origin in &cfg.server.cors_origins {
-            if let Ok(val) = origin.parse::<HeaderValue>() {
-                allowed_origins.push(val);
-            }
+    for origin in &loaded_cfg.server.cors_origins {
+        if let Ok(val) = origin.parse::<HeaderValue>() {
+            allowed_origins.push(val);
         }
     }
     for origin in &[
@@ -268,8 +275,8 @@ pub async fn run_daemon(
             .layer(middleware::from_fn(add_cache_headers))
     };
 
-    info!("revue daemon listening on http://{}", listen);
-    let listener = tokio::net::TcpListener::bind(listen).await?;
+    info!("revue daemon listening on http://{}", bind_addr);
+    let listener = tokio::net::TcpListener::bind(&bind_addr).await?;
     axum::serve(
         listener,
         app.into_make_service_with_connect_info::<SocketAddr>(),
@@ -531,5 +538,183 @@ mod tests {
         assert!(list_after_resp["feedback"].as_array().unwrap().is_empty());
 
         server_task.abort();
+    }
+
+    #[test]
+    fn resolve_bind_addr_prefers_cli_then_config_then_default() {
+        assert_eq!(
+            resolve_bind_addr(Some("0.0.0.0:9000"), "127.0.0.1:8080"),
+            "0.0.0.0:9000"
+        );
+        assert_eq!(resolve_bind_addr(None, "0.0.0.0:9000"), "0.0.0.0:9000");
+        assert_eq!(resolve_bind_addr(None, "   "), "127.0.0.1:8383");
+    }
+
+    #[tokio::test]
+    async fn daemon_startup_fails_when_selected_config_cannot_load() {
+        let err = run_daemon(
+            None,
+            Some("/nonexistent/revue-missing-config.yaml"),
+            None,
+            None,
+            Some("sqlite::memory:"),
+            None,
+            false,
+        )
+        .await
+        .expect_err("missing explicit config must abort daemon startup");
+        assert!(
+            format!("{err:#}").contains("/nonexistent/revue-missing-config.yaml"),
+            "{err:#}"
+        );
+    }
+
+    #[tokio::test]
+    async fn get_reviews_keeps_unpersisted_terminal_reviews_alongside_db_history() {
+        let db = crate::db::DbPool::connect("sqlite::memory:").await.unwrap();
+        db.record_review(&crate::db::NewReviewRecord {
+            repo: "owner/repo",
+            pr_number: 1,
+            title: "older persisted review",
+            author: "alice",
+            status: "completed",
+            provider_used: "mock",
+            pass1: 1,
+            pass2: 0,
+            verified: 1,
+            cost_saved: 0.0,
+            duration_ms: 1000,
+            summary: "From DB",
+            findings_json: "[]",
+        })
+        .await
+        .unwrap();
+
+        let state = Arc::new(ServerState::new(None, None, None, false, Some(db)));
+        {
+            let mut reviews = state.reviews.write().await;
+            reviews.push(ReviewRecord {
+                id: "in-mem-unpersisted".to_string(),
+                repo: "owner/repo".to_string(),
+                pr_number: 2,
+                title: Some("unpersisted review".to_string()),
+                status: "completed".to_string(),
+                pass1_candidates: 2,
+                pass2_verified: 1,
+                duration_secs: 2,
+                provider_used: "mock".to_string(),
+                created_at: crate::db::now_rfc3339(),
+                summary: "DB insert failed".to_string(),
+                forge: "github".to_string(),
+                findings: Vec::new(),
+                persisted: false,
+            });
+            reviews.push(ReviewRecord {
+                id: "in-mem-persisted".to_string(),
+                repo: "owner/repo".to_string(),
+                pr_number: 1,
+                title: Some("duplicate persisted".to_string()),
+                status: "completed".to_string(),
+                pass1_candidates: 1,
+                pass2_verified: 1,
+                duration_secs: 1,
+                provider_used: "mock".to_string(),
+                created_at: crate::db::now_rfc3339(),
+                summary: "Already in DB".to_string(),
+                forge: "github".to_string(),
+                findings: Vec::new(),
+                persisted: true,
+            });
+        }
+
+        let res = get_reviews(
+            State(state),
+            axum::http::HeaderMap::new(),
+            axum::extract::ConnectInfo("127.0.0.1:12345".parse().unwrap()),
+        )
+        .await;
+        let body = axum::body::to_bytes(res.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        let list: Vec<ReviewRecord> = serde_json::from_slice(&body).unwrap();
+        assert_eq!(list.len(), 2);
+        assert_eq!(list[0].id, "in-mem-unpersisted");
+        assert_eq!(list[1].pr_number, 1);
+    }
+
+    #[tokio::test]
+    async fn memory_mode_feedback_can_be_recorded_listed_and_deleted() {
+        let state = Arc::new(ServerState::new(None, None, None, false, None));
+        let addr = axum::extract::ConnectInfo("127.0.0.1:12345".parse().unwrap());
+        let create = record_finding_feedback(
+            State(state.clone()),
+            axum::http::HeaderMap::new(),
+            addr,
+            axum::Json(FeedbackRequest {
+                review_id: None,
+                repo: "owner/repo".to_string(),
+                file_path: "src/lib.rs".to_string(),
+                issue_title: "False alarm".to_string(),
+                feedback_type: "false_positive".to_string(),
+                reason: Some("Intentional".to_string()),
+            }),
+        )
+        .await;
+        assert_eq!(create.status(), axum::http::StatusCode::OK);
+
+        let list_res =
+            get_all_feedback(State(state.clone()), axum::http::HeaderMap::new(), addr).await;
+        let list_body = axum::body::to_bytes(list_res.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        let list_json: serde_json::Value = serde_json::from_slice(&list_body).unwrap();
+        let entries = list_json["feedback"].as_array().unwrap();
+        assert_eq!(entries.len(), 1);
+        let id = entries[0]["id"].as_i64().unwrap();
+
+        let del = delete_feedback_entry(
+            State(state.clone()),
+            axum::http::HeaderMap::new(),
+            addr,
+            axum::Json(DeleteFeedbackRequest { id }),
+        )
+        .await;
+        assert_eq!(del.status(), axum::http::StatusCode::OK);
+
+        let del_missing = delete_feedback_entry(
+            State(state),
+            axum::http::HeaderMap::new(),
+            addr,
+            axum::Json(DeleteFeedbackRequest { id }),
+        )
+        .await;
+        assert_eq!(del_missing.status(), axum::http::StatusCode::NOT_FOUND);
+    }
+
+    #[tokio::test]
+    async fn synthesize_rule_rejects_broken_config_instead_of_falling_back() {
+        let state = Arc::new(ServerState::new(
+            Some("/nonexistent/broken-revue.yaml".to_string()),
+            None,
+            None,
+            false,
+            None,
+        ));
+        let res = handle_synthesize_rule(
+            State(state),
+            axum::http::HeaderMap::new(),
+            axum::extract::ConnectInfo("127.0.0.1:12345".parse().unwrap()),
+            axum::Json(crate::synthesizer::RuleSynthesizeRequest {
+                repo: "owner/repo".to_string(),
+                file: "src/lib.rs".to_string(),
+                line: Some(1),
+                title: "Test".to_string(),
+                comment: "Test".to_string(),
+                snippet: None,
+                commit: false,
+            }),
+        )
+        .await;
+        assert_eq!(res.status(), axum::http::StatusCode::INTERNAL_SERVER_ERROR);
     }
 }

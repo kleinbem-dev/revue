@@ -2,7 +2,7 @@
 
 use super::types::{Finding, MAX_IN_MEMORY_REVIEWS, PendingFollowUp, ReviewRecord, ServerState};
 use crate::config::RevueConfig;
-use crate::reviewer::{is_forgejo_target, run_pr_review};
+use crate::reviewer::{is_forgejo_target, run_pr_review_with_feedback};
 use std::collections::HashMap;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
@@ -116,6 +116,7 @@ pub(crate) async fn spawn_review_job(
                 },
                 forge: forge_kind,
                 findings: Vec::new(),
+                persisted: false,
             };
 
             {
@@ -127,13 +128,24 @@ pub(crate) async fn spawn_review_job(
 
             let result = {
                 let _permit = state.review_semaphore.clone().acquire_owned().await.ok();
+                let in_memory_fps = if state.db.is_none() {
+                    let fb = state.feedback.read().await;
+                    fb.iter()
+                        .filter(|f| f.repo == repo && f.feedback_type == "false_positive")
+                        .take(20)
+                        .cloned()
+                        .collect()
+                } else {
+                    Vec::new()
+                };
                 let start = Instant::now();
-                let res = run_pr_review(
+                let res = run_pr_review_with_feedback(
                     pr,
                     Some(&repo),
                     !cur_publish,
                     state.config_path.as_deref(),
                     state.db.as_ref(),
+                    &in_memory_fps,
                 )
                 .await;
                 (res, start.elapsed().as_millis() as u64)
@@ -150,6 +162,7 @@ pub(crate) async fn spawn_review_job(
                         r.provider_used = res.provider_used;
                         r.title = Some(format!("PR #{}: Review analysis completed", pr));
                         r.summary = res.summary;
+                        r.persisted = res.db_persisted;
                         r.findings = res
                             .issues
                             .iter()
@@ -179,7 +192,7 @@ pub(crate) async fn spawn_review_job(
                     let fail_title = format!("PR #{}: Review failed", pr);
                     let fail_summary = format!("Review pipeline failed: {}", e);
                     error!("{} review failed for {} #{}: {:?}", cur_source, repo, pr, e);
-                    if let Some(db) = &state.db {
+                    let persisted = if let Some(db) = &state.db {
                         let rec = crate::db::NewReviewRecord {
                             repo: &repo,
                             pr_number: pr as i64,
@@ -195,8 +208,10 @@ pub(crate) async fn spawn_review_job(
                             summary: &fail_summary,
                             findings_json: "[]",
                         };
-                        let _ = db.record_review(&rec).await;
-                    }
+                        db.record_review(&rec).await.is_ok()
+                    } else {
+                        false
+                    };
                     // A published review that never ran must not look like a clean one.
                     if cur_publish
                         && e.downcast_ref::<crate::providers::AllProvidersFailed>()
@@ -219,6 +234,7 @@ pub(crate) async fn spawn_review_job(
                         r.duration_secs = (duration_ms / 1000).max(1);
                         r.title = Some(fail_title);
                         r.summary = fail_summary;
+                        r.persisted = persisted;
                     }
                     cap_terminal_reviews(&mut reviews, MAX_IN_MEMORY_REVIEWS);
                 }
@@ -266,6 +282,7 @@ mod tests {
             summary: String::new(),
             forge: "github".to_string(),
             findings: Vec::new(),
+            persisted: false,
         };
         let mut reviews = vec![
             mk("t1", "completed"),

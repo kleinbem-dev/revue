@@ -70,6 +70,7 @@
 
 	function copyPatch(finding: Finding, id: string) {
 		clipboardError[id] = '';
+		delete promptFallback[id];
 		if (!navigator.clipboard?.writeText) {
 			clipboardError[id] = 'Clipboard unavailable — copy manually from the snippet above.';
 			return;

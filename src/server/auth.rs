@@ -24,10 +24,63 @@ pub(crate) fn validate_repo_slug(raw: &str) -> Result<&str, &'static str> {
         return Err("Invalid repository identifier");
     }
     let segments: Vec<&str> = repo.split('/').collect();
-    if !(2..=3).contains(&segments.len()) || segments.iter().any(|s| s.is_empty()) {
+    if !(2..=3).contains(&segments.len())
+        || segments.iter().any(|s| {
+            s.is_empty()
+                || *s == "."
+                || *s == ".."
+                || !s
+                    .chars()
+                    .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_' || c == '.')
+        })
+    {
         return Err("Repository must be in 'owner/repo' format");
     }
     Ok(repo)
+}
+
+/// Validates `raw` and normalizes optional `host/owner/repo` identifiers to canonical `owner/repo`
+/// after verifying the host matches the configured forge.
+pub(crate) fn normalize_repo_slug(
+    raw: &str,
+    config: &crate::config::RevueConfig,
+) -> Result<String, &'static str> {
+    let repo = validate_repo_slug(raw)?;
+    let segments: Vec<&str> = repo.split('/').collect();
+    if segments.len() == 2 {
+        return Ok(repo.to_string());
+    }
+
+    let supplied_host = segments[0];
+    let canonical = format!("{}/{}", segments[1], segments[2]);
+
+    let configured_host = {
+        let trimmed = config.forge.url.trim();
+        if trimmed.is_empty() {
+            None
+        } else {
+            reqwest::Url::parse(trimmed)
+                .ok()
+                .and_then(|u| u.host_str().map(str::to_string))
+        }
+    };
+
+    let host_matches = match config.forge.r#type.trim().to_ascii_lowercase().as_str() {
+        "github" => supplied_host.eq_ignore_ascii_case("github.com"),
+        "forgejo" | "gitea" => configured_host
+            .as_deref()
+            .is_some_and(|h| h.eq_ignore_ascii_case(supplied_host)),
+        _ => match configured_host.as_deref() {
+            Some(h) => h.eq_ignore_ascii_case(supplied_host),
+            None => supplied_host.eq_ignore_ascii_case("github.com"),
+        },
+    };
+
+    if host_matches {
+        Ok(canonical)
+    } else {
+        Err("Repository host does not match configured forge")
+    }
 }
 
 /// Enforce API key authentication on protected `/api/*` endpoints.
@@ -70,7 +123,8 @@ pub fn check_api_auth(
         }
     } else {
         // A missing client IP fails closed to prevent unintended exposure behind misconfigured proxies.
-        let is_loopback = client_ip.map(|ip| ip.is_loopback()).unwrap_or(false);
+        // Canonicalise IPv4-mapped IPv6 addresses (e.g. ::ffff:127.0.0.1) before checking loopback.
+        let is_loopback = client_ip.is_some_and(|ip| ip.to_canonical().is_loopback());
         if is_loopback {
             Ok(())
         } else {
@@ -203,6 +257,33 @@ mod tests {
         assert!(validate_repo_slug("../evil").is_err());
         assert!(validate_repo_slug("/owner/repo").is_err());
         assert!(validate_repo_slug("owner/repo/extra/deep").is_err());
+        assert!(validate_repo_slug("C:/x/repo").is_err());
+    }
+
+    #[test]
+    fn test_normalize_repo_slug_checks_configured_forge_host() {
+        let mut cfg = crate::config::RevueConfig::default();
+        cfg.forge.r#type = "forgejo".to_string();
+        cfg.forge.url = "https://git.example.com".to_string();
+
+        assert_eq!(
+            normalize_repo_slug("owner/repo", &cfg),
+            Ok("owner/repo".to_string())
+        );
+        assert_eq!(
+            normalize_repo_slug("git.example.com/owner/repo", &cfg),
+            Ok("owner/repo".to_string())
+        );
+        assert!(normalize_repo_slug("other.example.com/owner/repo", &cfg).is_err());
+
+        let mut gh_cfg = crate::config::RevueConfig::default();
+        gh_cfg.forge.r#type = "auto".to_string();
+        gh_cfg.forge.url = String::new();
+        assert_eq!(
+            normalize_repo_slug("github.com/owner/repo", &gh_cfg),
+            Ok("owner/repo".to_string())
+        );
+        assert!(normalize_repo_slug("git.example.com/owner/repo", &gh_cfg).is_err());
     }
 
     #[test]
@@ -247,6 +328,17 @@ mod tests {
 
         let loopback_v6: std::net::IpAddr = "::1".parse().unwrap();
         assert!(check_api_auth(&headers, &state, Some(loopback_v6)).is_ok());
+
+        let mapped_loopback: std::net::IpAddr = "::ffff:127.0.0.1".parse().unwrap();
+        assert!(check_api_auth(&headers, &state, Some(mapped_loopback)).is_ok());
+
+        let mapped_remote: std::net::IpAddr = "::ffff:192.168.1.100".parse().unwrap();
+        assert_eq!(
+            check_api_auth(&headers, &state, Some(mapped_remote))
+                .unwrap_err()
+                .0,
+            StatusCode::FORBIDDEN
+        );
 
         assert_eq!(
             check_api_auth(&headers, &state, None).unwrap_err().0,

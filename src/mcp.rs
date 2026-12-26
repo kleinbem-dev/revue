@@ -4,6 +4,8 @@ use anyhow::Result;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+use tokio::sync::mpsc;
+use tokio::task::JoinSet;
 
 #[derive(Deserialize, Debug)]
 struct JsonRpcRequest {
@@ -22,12 +24,61 @@ struct JsonRpcResponse {
     error: Option<Value>,
 }
 
+fn handle_revue_rules(config_path: Option<&str>) -> Value {
+    match RevueConfig::find_and_load(config_path) {
+        Ok(cfg) => {
+            let rules_json = json!({
+                "language": cfg.review.language,
+                "two_pass": cfg.review.two_pass,
+                "min_severity": cfg.review.min_severity,
+                "tone": cfg.review.tone,
+                "ignore": cfg.review.ignore,
+                "rules": cfg.review.rules,
+            });
+            json!({
+                "content": [{
+                    "type": "text",
+                    "text": serde_json::to_string_pretty(&rules_json).unwrap_or_default()
+                }]
+            })
+        }
+        Err(e) => json!({
+            "content": [{
+                "type": "text",
+                "text": format!("Failed to load configuration: {}", e)
+            }],
+            "isError": true
+        }),
+    }
+}
+
 pub async fn run_mcp_server(config_path: Option<&str>) -> Result<()> {
+    crate::sandbox::set_config_path(config_path);
     let stdin = tokio::io::stdin();
-    let mut stdout = tokio::io::stdout();
     let mut reader = BufReader::new(stdin).lines();
 
+    // Serialize all outgoing JSON-RPC frames through a single writer task so concurrent
+    // review completions and prompt `ping` replies never interleave on stdout.
+    let (out_tx, mut out_rx) = mpsc::unbounded_channel::<String>();
+    let writer_handle = tokio::spawn(async move {
+        let mut stdout = tokio::io::stdout();
+        while let Some(frame) = out_rx.recv().await {
+            if stdout.write_all(frame.as_bytes()).await.is_err()
+                || stdout.write_all(b"\n").await.is_err()
+                || stdout.flush().await.is_err()
+            {
+                break;
+            }
+        }
+    });
+
+    let mut in_flight: JoinSet<()> = JoinSet::new();
+    let owned_config_path = config_path.map(str::to_string);
+
     while let Ok(Some(line)) = reader.next_line().await {
+        // Reap finished background review tasks opportunistically.
+        while in_flight.try_join_next().is_some() {}
+
         let trimmed = line.trim();
         if trimmed.is_empty() {
             continue;
@@ -41,9 +92,7 @@ pub async fn run_mcp_server(config_path: Option<&str>) -> Result<()> {
                     "id": null,
                     "error": { "code": -32700, "message": format!("Parse error: {}", e) }
                 });
-                stdout.write_all(err_resp.to_string().as_bytes()).await?;
-                stdout.write_all(b"\n").await?;
-                stdout.flush().await?;
+                let _ = out_tx.send(err_resp.to_string());
                 continue;
             }
         };
@@ -103,7 +152,11 @@ pub async fn run_mcp_server(config_path: Option<&str>) -> Result<()> {
 
                 match tool_name {
                     "revue_inspect" => {
-                        let diff_str = args.get("diff").and_then(|v| v.as_str()).unwrap_or("");
+                        let diff_str = args
+                            .get("diff")
+                            .and_then(|v| v.as_str())
+                            .unwrap_or("")
+                            .to_string();
                         if diff_str.trim().is_empty() {
                             Some(json!({
                                 "content": [{
@@ -113,49 +166,51 @@ pub async fn run_mcp_server(config_path: Option<&str>) -> Result<()> {
                                 "isError": true
                             }))
                         } else {
-                            match review_diff_content(diff_str, config_path).await {
-                                Ok((output, provider_used)) => {
-                                    let result_json = json!({
-                                        "provider_used": provider_used,
-                                        "summary": output.summary,
-                                        "findings_count": output.issues.len(),
-                                        "findings": output.issues
-                                    });
-                                    Some(json!({
+                            // Run reviews off the stdin loop so `ping` and other requests stay responsive.
+                            let tx = out_tx.clone();
+                            let cfg_path = owned_config_path.clone();
+                            let req_id = id.clone();
+                            in_flight.spawn(async move {
+                                let result = match review_diff_content(&diff_str, cfg_path.as_deref())
+                                    .await
+                                {
+                                    Ok((output, provider_used)) => {
+                                        let result_json = json!({
+                                            "provider_used": provider_used,
+                                            "summary": output.summary,
+                                            "findings_count": output.issues.len(),
+                                            "findings": output.issues
+                                        });
+                                        json!({
+                                            "content": [{
+                                                "type": "text",
+                                                "text": serde_json::to_string_pretty(&result_json).unwrap_or_default()
+                                            }]
+                                        })
+                                    }
+                                    Err(e) => json!({
                                         "content": [{
                                             "type": "text",
-                                            "text": serde_json::to_string_pretty(&result_json).unwrap_or_default()
-                                        }]
-                                    }))
+                                            "text": format!("Review failed: {}", e)
+                                        }],
+                                        "isError": true
+                                    }),
+                                };
+                                let response = JsonRpcResponse {
+                                    jsonrpc: "2.0",
+                                    id: req_id,
+                                    result: Some(result),
+                                    error: None,
+                                };
+                                if let Ok(serialized) = serde_json::to_string(&response) {
+                                    let _ = tx.send(serialized);
                                 }
-                                Err(e) => Some(json!({
-                                    "content": [{
-                                        "type": "text",
-                                        "text": format!("Review failed: {}", e)
-                                    }],
-                                    "isError": true
-                                })),
-                            }
+                            });
+                            None
                         }
                     }
 
-                    "revue_rules" => {
-                        let cfg = RevueConfig::find_and_load(config_path).unwrap_or_default();
-                        let rules_json = json!({
-                            "language": cfg.review.language,
-                            "two_pass": cfg.review.two_pass,
-                            "min_severity": cfg.review.min_severity,
-                            "tone": cfg.review.tone,
-                            "ignore": cfg.review.ignore,
-                            "rules": cfg.review.rules,
-                        });
-                        Some(json!({
-                            "content": [{
-                                "type": "text",
-                                "text": serde_json::to_string_pretty(&rules_json).unwrap_or_default()
-                            }]
-                        }))
-                    }
+                    "revue_rules" => Some(handle_revue_rules(config_path)),
 
                     _ => Some(json!({
                         "content": [{
@@ -174,9 +229,7 @@ pub async fn run_mcp_server(config_path: Option<&str>) -> Result<()> {
                         "id": id,
                         "error": { "code": -32601, "message": format!("Method not found: {}", req.method) }
                     });
-                    stdout.write_all(err_resp.to_string().as_bytes()).await?;
-                    stdout.write_all(b"\n").await?;
-                    stdout.flush().await?;
+                    let _ = out_tx.send(err_resp.to_string());
                 }
                 continue;
             }
@@ -189,13 +242,14 @@ pub async fn run_mcp_server(config_path: Option<&str>) -> Result<()> {
                 result: Some(result),
                 error: None,
             };
-            stdout
-                .write_all(serde_json::to_string(&response)?.as_bytes())
-                .await?;
-            stdout.write_all(b"\n").await?;
-            stdout.flush().await?;
+            let _ = out_tx.send(serde_json::to_string(&response)?);
         }
     }
+
+    // Drain any in-flight reviews before closing stdout so piped callers receive all responses.
+    while in_flight.join_next().await.is_some() {}
+    drop(out_tx);
+    let _ = writer_handle.await;
 
     Ok(())
 }
@@ -217,5 +271,17 @@ mod tests {
         let req_json = r#"{"jsonrpc":"2.0","id":2,"method":"tools/list"}"#;
         let req: JsonRpcRequest = serde_json::from_str(req_json).unwrap();
         assert_eq!(req.method, "tools/list");
+    }
+
+    #[test]
+    fn test_revue_rules_reports_config_load_error() {
+        let res = handle_revue_rules(Some("/nonexistent/revue-mcp-bad.yaml"));
+        assert_eq!(res["isError"], true);
+        assert!(
+            res["content"][0]["text"]
+                .as_str()
+                .unwrap_or("")
+                .contains("Failed to load configuration")
+        );
     }
 }

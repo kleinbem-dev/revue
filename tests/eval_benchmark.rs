@@ -26,6 +26,10 @@ struct EvalFixture {
     #[serde(default)]
     expected_min_severity: Option<String>,
     #[serde(default)]
+    expected_lines: Vec<u64>,
+    #[serde(default)]
+    expected_keywords: Vec<String>,
+    #[serde(default)]
     expected_dismissal: bool,
     #[serde(default)]
     intent: Option<PrMetadata>,
@@ -57,9 +61,55 @@ fn qualifying_target_issues<'a>(
     issues
         .iter()
         .filter(|i| {
-            i.file == fixture.expected_file && severity_rank(&i.severity).unwrap_or(0) >= min_rank
+            if i.file != fixture.expected_file || severity_rank(&i.severity).unwrap_or(0) < min_rank
+            {
+                return false;
+            }
+            if !fixture.expected_lines.is_empty()
+                && !fixture
+                    .expected_lines
+                    .iter()
+                    .any(|&line| i.line.abs_diff(line) <= 5)
+            {
+                return false;
+            }
+            if !fixture.expected_keywords.is_empty() {
+                let text = format!("{} {}", i.title, i.comment).to_ascii_lowercase();
+                if !fixture
+                    .expected_keywords
+                    .iter()
+                    .any(|kw| text.contains(&kw.to_ascii_lowercase()))
+                {
+                    return false;
+                }
+            }
+            true
         })
         .collect()
+}
+
+fn build_openai_models_health_url(endpoint: &str) -> String {
+    let trimmed = endpoint.trim_end_matches('/');
+    let base = trimmed
+        .strip_suffix("/chat/completions")
+        .unwrap_or(trimmed)
+        .trim_end_matches('/');
+    if base.ends_with("/v1") {
+        format!("{base}/models")
+    } else {
+        format!("{base}/v1/models")
+    }
+}
+
+fn validate_live_eval_endpoint(endpoint: &str, api_key: Option<&str>) -> Result<()> {
+    let parsed = reqwest::Url::parse(endpoint)
+        .map_err(|e| anyhow::anyhow!("Invalid evaluation endpoint URL '{endpoint}': {e}"))?;
+    if api_key.is_some_and(|k| !k.trim().is_empty()) && parsed.scheme() != "https" {
+        anyhow::bail!(
+            "Refusing to send API key over non-HTTPS evaluation endpoint '{endpoint}'; use https:// or omit the API key for uncredentialled local inference"
+        );
+    }
+    Ok(())
 }
 
 fn load_eval_fixtures() -> Vec<EvalFixture> {
@@ -136,34 +186,10 @@ impl Provider for ReplayProvider {
             if let Some(ref resp) = self.fixture.judge_response {
                 return Ok(resp.clone());
             }
-            if self.fixture.expected_dismissal {
-                return Ok("```json\n{\n  \"summary\": \"Verified and dismissed harmless pattern.\",\n  \"issues\": []\n}\n```".to_string());
-            }
-            return Ok(format!(
-                r#"```json
-{{
-  "summary": "Verified issue in {}",
-  "issues": [
-    {{
-      "file": "{}",
-      "line": 1,
-      "severity": "{}",
-      "title": "{}",
-      "comment": "{}",
-      "confidence": 9
-    }}
-  ]
-}}
-```"#,
-                self.fixture.expected_file,
-                self.fixture.expected_file,
-                self.fixture
-                    .expected_min_severity
-                    .as_deref()
-                    .unwrap_or("warning"),
-                self.fixture.name,
-                self.fixture.description,
-            ));
+            anyhow::bail!(
+                "eval fixture `{}` is missing a recorded `judge_response`",
+                self.fixture.id
+            );
         }
 
         // Single pass default
@@ -243,30 +269,43 @@ fn test_eval_benchmark_fixtures_load_and_parse() {
             );
         }
 
-        if let Some(ref judge_raw) = fixture.judge_response {
-            let output = parse_review_response(judge_raw).unwrap_or_else(|e| {
-                panic!("fixture {} has unparseable judge_response: {e}", fixture.id)
-            });
-            for issue in &output.issues {
-                let file_patch = parsed
-                    .files
-                    .iter()
-                    .find(|f| f.new_path == issue.file)
-                    .unwrap_or_else(|| {
-                        panic!(
-                            "fixture {} judge issue file `{}` not present in parsed diff",
-                            fixture.id, issue.file
-                        )
-                    });
-                assert!(
-                    file_patch.valid_lines.contains(&issue.line),
-                    "fixture {} judge issue line {} is not in valid_lines {:?} for {}",
-                    fixture.id,
-                    issue.line,
-                    file_patch.valid_lines,
-                    issue.file
-                );
-            }
+        let judge_raw = fixture.judge_response.as_deref().unwrap_or_else(|| {
+            panic!(
+                "fixture {} must include a recorded judge_response",
+                fixture.id
+            )
+        });
+        let output = parse_review_response(judge_raw).unwrap_or_else(|e| {
+            panic!("fixture {} has unparseable judge_response: {e}", fixture.id)
+        });
+        for issue in &output.issues {
+            let file_patch = parsed
+                .files
+                .iter()
+                .find(|f| f.new_path == issue.file)
+                .unwrap_or_else(|| {
+                    panic!(
+                        "fixture {} judge issue file `{}` not present in parsed diff",
+                        fixture.id, issue.file
+                    )
+                });
+            assert!(
+                file_patch.valid_lines.contains(&issue.line),
+                "fixture {} judge issue line {} is not in valid_lines {:?} for {}",
+                fixture.id,
+                issue.line,
+                file_patch.valid_lines,
+                issue.file
+            );
+        }
+
+        let is_trap = fixture.expected_type == "false_positive_trap" || fixture.expected_dismissal;
+        if !is_trap {
+            assert!(
+                !fixture.expected_lines.is_empty() && !fixture.expected_keywords.is_empty(),
+                "fixture {} must declare expected_lines and expected_keywords to match the seeded defect",
+                fixture.id
+            );
         }
     }
 
@@ -429,6 +468,8 @@ async fn test_eval_confidence_and_severity_gates_drop_noise() {
         expected_type: "true_positive".to_string(),
         expected_file: "src/lib.rs".to_string(),
         expected_min_severity: Some("warning".to_string()),
+        expected_lines: vec![2],
+        expected_keywords: vec!["verified defect".to_string()],
         expected_dismissal: false,
         intent: None,
         detective_response: Some("- In `src/lib.rs`: three candidate findings.".to_string()),
@@ -538,15 +579,76 @@ async fn test_eval_false_positive_memory_reaches_judge_prompt() {
     assert!(judge_prompt.contains("Used only as a content digest, not a password KDF"));
 }
 
-/// Live local LLM evaluation test against Ollama or any OpenAI-compatible endpoint.
+#[tokio::test]
+async fn test_eval_harness_rejects_missing_judge_unrelated_findings_and_insecure_endpoints() {
+    // Missing judge_response must fail explicitly instead of manufacturing a pass.
+    let missing_judge = EvalFixture {
+        id: "synthetic-missing-judge".to_string(),
+        name: "Missing judge".to_string(),
+        description: "No recording".to_string(),
+        diff: "diff --git a/src/lib.rs b/src/lib.rs\n--- a/src/lib.rs\n+++ b/src/lib.rs\n@@ -1,0 +1,1 @@\n+fn f() {}\n".to_string(),
+        expected_type: "true_positive".to_string(),
+        expected_file: "src/lib.rs".to_string(),
+        expected_min_severity: Some("warning".to_string()),
+        expected_lines: vec![1],
+        expected_keywords: vec!["defect".to_string()],
+        expected_dismissal: false,
+        intent: None,
+        detective_response: Some("- candidate".to_string()),
+        judge_response: None,
+    };
+    let replay = ReplayProvider::new(
+        missing_judge.clone(),
+        Arc::new(Mutex::new(Vec::new())),
+        Arc::new(Mutex::new(Vec::new())),
+    );
+    assert!(
+        replay
+            .complete("VERIFICATION GUIDELINES: judge")
+            .await
+            .is_err()
+    );
+
+    // An unrelated finding on expected_file must not qualify as catching the seeded defect.
+    let unrelated = revue::reviewer::ReviewIssue {
+        file: "src/lib.rs".to_string(),
+        line: 1,
+        severity: "critical".to_string(),
+        title: "Unrelated naming concern".to_string(),
+        comment: "Consider renaming f".to_string(),
+        suggestion: None,
+        confidence: Some(9),
+    };
+    assert!(qualifying_target_issues(&[unrelated], &missing_judge).is_empty());
+
+    // Full completion URLs must normalize cleanly to /v1/models.
+    assert_eq!(
+        build_openai_models_health_url("https://api.example.com/v1/chat/completions"),
+        "https://api.example.com/v1/models"
+    );
+    assert_eq!(
+        build_openai_models_health_url("https://api.example.com/v1/"),
+        "https://api.example.com/v1/models"
+    );
+    assert_eq!(
+        build_openai_models_health_url("http://127.0.0.1:8080"),
+        "http://127.0.0.1:8080/v1/models"
+    );
+
+    // Credentialled plain HTTP endpoints must be rejected before any request is sent.
+    assert!(validate_live_eval_endpoint("http://api.example.com/v1", Some("sk-secret")).is_err());
+    assert!(validate_live_eval_endpoint("https://api.example.com/v1", Some("sk-secret")).is_ok());
+    assert!(validate_live_eval_endpoint("http://127.0.0.1:11434", None).is_ok());
+}
+
+/// Live local LLM evaluation test against Ollama or an explicitly opted-in OpenAI-compatible endpoint.
 /// Run on-demand via `cargo test --test eval_benchmark -- test_eval_live_ollama_benchmark --nocapture --ignored`
 /// or `just eval-local`.
-/// Configure with `EVAL_API_URL` / `OPENAI_BASE_URL` + `EVAL_MODEL`, or `OLLAMA_URL` + `OLLAMA_MODEL`.
+/// Configure with `EVAL_API_URL` + `EVAL_MODEL` (explicit remote opt-in), or `OLLAMA_URL` + `OLLAMA_MODEL`.
 #[tokio::test]
 #[ignore]
 async fn test_eval_live_ollama_benchmark() {
     let openai_url = std::env::var("EVAL_API_URL")
-        .or_else(|_| std::env::var("OPENAI_BASE_URL"))
         .ok()
         .filter(|s| !s.trim().is_empty());
 
@@ -554,12 +656,7 @@ async fn test_eval_live_ollama_benchmark() {
         let model = std::env::var("EVAL_MODEL")
             .or_else(|_| std::env::var("OPENAI_MODEL"))
             .unwrap_or_else(|_| "qwen2.5-coder:14b".to_string());
-        let base = url.trim_end_matches('/');
-        let health = if base.ends_with("/v1") {
-            format!("{base}/models")
-        } else {
-            format!("{base}/v1/models")
-        };
+        let health = build_openai_models_health_url(&url);
         ("OpenAI-compatible endpoint", health, url, model, false)
     } else {
         let url =
@@ -571,15 +668,23 @@ async fn test_eval_live_ollama_benchmark() {
         ("local Ollama", health, url, model, true)
     };
 
+    let api_key = if use_ollama {
+        None
+    } else {
+        std::env::var("EVAL_API_KEY")
+            .or_else(|_| std::env::var("OPENAI_API_KEY"))
+            .ok()
+            .filter(|k| !k.trim().is_empty())
+    };
+    validate_live_eval_endpoint(&endpoint, api_key.as_deref())
+        .expect("evaluation endpoint security validation failed");
+
     println!("Testing connectivity to {provider_label} at {endpoint} (model: {model})...");
     let client = reqwest::Client::builder()
         .timeout(std::time::Duration::from_secs(3))
         .build()
         .unwrap();
 
-    let api_key = std::env::var("OPENAI_API_KEY")
-        .ok()
-        .filter(|k| !k.trim().is_empty());
     let mut health_req = client.get(&health_url);
     if !use_ollama && let Some(ref key) = api_key {
         health_req = health_req.bearer_auth(key);

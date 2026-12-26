@@ -1,8 +1,9 @@
 //! GitHub and Forgejo/Gitea webhook event ingestion and payload decoding.
 
-use super::auth::{validate_repo_slug, verify_signature};
+use super::auth::{normalize_repo_slug, verify_signature};
 use super::jobs::spawn_review_job;
 use super::types::ServerState;
+use crate::config::RevueConfig;
 use axum::{
     body::Bytes,
     extract::State,
@@ -169,8 +170,9 @@ pub(crate) async fn handle_webhook(
         }
     };
 
-    let repo = match validate_repo_slug(&raw_repo) {
-        Ok(r) => r.to_string(),
+    let cfg = RevueConfig::find_and_load(state.config_path.as_deref()).unwrap_or_default();
+    let repo = match normalize_repo_slug(&raw_repo, &cfg) {
+        Ok(r) => r,
         Err(msg) => {
             warn!("Rejected webhook repository '{}': {}", raw_repo, msg);
             return (StatusCode::BAD_REQUEST, msg.to_string());

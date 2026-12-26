@@ -115,6 +115,11 @@ test('storage helpers survive blocked localStorage getter and emit authEvents', 
 		try {
 			setStoredApiKey('token-1');
 			assert.equal(notified, 1);
+			assert.equal(getStoredApiKey(), 'token-1');
+			assert.equal(buildApiHeaders().get('X-Revue-Key'), 'token-1');
+			setStoredApiKey('');
+			assert.equal(getStoredApiKey(), '');
+			assert.equal(buildApiHeaders().get('X-Revue-Key'), null);
 		} finally {
 			authEvents.removeEventListener('change', onAuth);
 		}

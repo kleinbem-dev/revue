@@ -1,6 +1,6 @@
 //! HTTP route handlers for daemon health, status, reviews, feedback, skills, rules, and triggers.
 
-use super::auth::{check_api_auth, validate_repo_slug};
+use super::auth::{check_api_auth, normalize_repo_slug};
 use super::jobs::spawn_review_job;
 use super::types::{
     DaemonMetrics, DaemonStatusResponse, DeleteFeedbackRequest, FeedbackRequest, Finding,
@@ -15,6 +15,7 @@ use axum::{
 };
 use std::net::SocketAddr;
 use std::sync::Arc;
+use std::sync::atomic::Ordering;
 use tracing::{error, info, warn};
 
 /// Health check endpoint returning simple plain text confirmation.
@@ -208,15 +209,15 @@ pub(crate) async fn get_reviews(
     let cfg = RevueConfig::find_and_load(state.config_path.as_deref()).unwrap_or_default();
 
     let mut records: Vec<ReviewRecord> = Vec::new();
-    let running_records: Vec<ReviewRecord> = {
+    let in_memory_records: Vec<ReviewRecord> = {
         let reviews = state.reviews.read().await;
         reviews
             .iter()
-            .filter(|r| r.status == "running")
+            .filter(|r| r.status == "running" || !r.persisted)
             .cloned()
             .collect()
     };
-    records.extend(running_records.iter().cloned());
+    records.extend(in_memory_records.iter().cloned());
 
     if let Ok(db_reviews) = db.list_recent_reviews(50).await {
         let repos: Vec<String> = db_reviews.iter().map(|r| r.repo.clone()).collect();
@@ -225,10 +226,9 @@ pub(crate) async fn get_reviews(
             .await
             .unwrap_or_default();
         for r in db_reviews {
-            if running_records
-                .iter()
-                .any(|rec| rec.repo == r.repo && rec.pr_number == r.pr_number as u64)
-            {
+            if in_memory_records.iter().any(|rec| {
+                rec.status == "running" && rec.repo == r.repo && rec.pr_number == r.pr_number as u64
+            }) {
                 continue;
             }
             let mut findings: Vec<Finding> =
@@ -265,6 +265,7 @@ pub(crate) async fn get_reviews(
                     "github".to_string()
                 },
                 findings,
+                persisted: true,
             });
         }
     }
@@ -292,8 +293,8 @@ pub(crate) async fn record_finding_feedback(
         req.feedback_type, req.repo, req.file_path, req.issue_title
     );
 
-    if let Some(db) = &state.db
-        && let Err(e) = db
+    if let Some(db) = &state.db {
+        if let Err(e) = db
             .record_feedback(
                 &req.repo,
                 &req.file_path,
@@ -302,16 +303,34 @@ pub(crate) async fn record_finding_feedback(
                 req.reason.as_deref(),
             )
             .await
-    {
-        error!("Failed to record feedback to db: {:?}", e);
-        return (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            Json(serde_json::json!({
-                "status": "error",
-                "message": format!("Database error: {}", e)
-            })),
-        )
-            .into_response();
+        {
+            error!("Failed to record feedback to db: {:?}", e);
+            return (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(serde_json::json!({
+                    "status": "error",
+                    "message": format!("Database error: {}", e)
+                })),
+            )
+                .into_response();
+        }
+    } else {
+        const MAX_IN_MEMORY_FEEDBACK: usize = 500;
+        let id = state.feedback_seq.fetch_add(1, Ordering::Relaxed);
+        let mut feedback = state.feedback.write().await;
+        feedback.insert(
+            0,
+            crate::db::FindingFeedback {
+                id,
+                repo: req.repo.clone(),
+                file_path: req.file_path.clone(),
+                issue_title: req.issue_title.clone(),
+                feedback_type: req.feedback_type.clone(),
+                reason: req.reason.clone(),
+                created_at: crate::db::now_rfc3339(),
+            },
+        );
+        feedback.truncate(MAX_IN_MEMORY_FEEDBACK);
     }
 
     let mut reviews = state.reviews.write().await;
@@ -364,9 +383,17 @@ pub(crate) async fn get_all_feedback(
             }
         }
     } else {
+        let feedback: Vec<crate::db::FindingFeedback> = state
+            .feedback
+            .read()
+            .await
+            .iter()
+            .take(100)
+            .cloned()
+            .collect();
         Json(serde_json::json!({
             "status": "success",
-            "feedback": []
+            "feedback": feedback
         }))
         .into_response()
     }
@@ -403,13 +430,24 @@ pub(crate) async fn delete_feedback_entry(
                 .into_response(),
         }
     } else {
-        (
-            StatusCode::OK,
-            Json(
-                serde_json::json!({ "status": "success", "message": "No persistent db configured" }),
-            ),
-        )
-            .into_response()
+        let mut feedback = state.feedback.write().await;
+        let before = feedback.len();
+        feedback.retain(|entry| entry.id != req.id);
+        if feedback.len() < before {
+            (
+                StatusCode::OK,
+                Json(serde_json::json!({ "status": "success", "message": "Feedback deleted" })),
+            )
+                .into_response()
+        } else {
+            (
+                StatusCode::NOT_FOUND,
+                Json(
+                    serde_json::json!({ "status": "not_found", "message": "Feedback ID not found" }),
+                ),
+            )
+                .into_response()
+        }
     }
 }
 
@@ -445,29 +483,52 @@ pub(crate) async fn handle_synthesize_rule(
     State(state): State<Arc<ServerState>>,
     headers: HeaderMap,
     ConnectInfo(addr): ConnectInfo<SocketAddr>,
-    Json(req): Json<crate::synthesizer::RuleSynthesizeRequest>,
+    Json(mut req): Json<crate::synthesizer::RuleSynthesizeRequest>,
 ) -> Response {
     if let Err((status, msg)) = check_api_auth(&headers, &state, Some(addr.ip())) {
         return (status, msg).into_response();
     }
 
-    if validate_repo_slug(&req.repo).is_err() {
-        return (
-            StatusCode::BAD_REQUEST,
-            Json(crate::synthesizer::RuleSynthesizeResponse {
-                success: false,
-                rule_id: String::new(),
-                yaml: String::new(),
-                validated: false,
-                saved_path: None,
-                error: Some(format!(
-                    "Invalid or untrusted repository name: '{}'",
-                    req.repo
-                )),
-            }),
-        )
-            .into_response();
-    }
+    let config = match RevueConfig::find_and_load(state.config_path.as_deref()) {
+        Ok(cfg) => cfg,
+        Err(e) => {
+            error!("Failed to load configuration for rule synthesis: {:#}", e);
+            return (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(crate::synthesizer::RuleSynthesizeResponse {
+                    success: false,
+                    rule_id: String::new(),
+                    yaml: String::new(),
+                    validated: false,
+                    saved_path: None,
+                    error: Some(format!("Failed to load configuration: {}", e)),
+                }),
+            )
+                .into_response();
+        }
+    };
+
+    let normalized_repo = match normalize_repo_slug(&req.repo, &config) {
+        Ok(r) => r,
+        Err(err_msg) => {
+            return (
+                StatusCode::BAD_REQUEST,
+                Json(crate::synthesizer::RuleSynthesizeResponse {
+                    success: false,
+                    rule_id: String::new(),
+                    yaml: String::new(),
+                    validated: false,
+                    saved_path: None,
+                    error: Some(format!(
+                        "Invalid or untrusted repository name '{}': {}",
+                        req.repo, err_msg
+                    )),
+                }),
+            )
+                .into_response();
+        }
+    };
+    req.repo = normalized_repo;
 
     if req.commit && crate::synthesizer::resolve_repo_root(&req.repo).is_none() {
         return (
@@ -487,7 +548,6 @@ pub(crate) async fn handle_synthesize_rule(
             .into_response();
     }
 
-    let config = RevueConfig::find_and_load(state.config_path.as_deref()).unwrap_or_default();
     let chain = crate::reviewer::build_provider_chain(&config);
     let resp = crate::synthesizer::synthesize_rule(req, &chain).await;
     if resp.success {
@@ -508,8 +568,20 @@ pub(crate) async fn trigger_review(
         return (status, msg).into_response();
     }
 
-    let repo = match validate_repo_slug(&req.repo) {
-        Ok(r) => r.to_string(),
+    let cfg = match RevueConfig::find_and_load(state.config_path.as_deref()) {
+        Ok(c) => c,
+        Err(e) => {
+            error!("Failed to load configuration for manual trigger: {:#}", e);
+            return (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(serde_json::json!({ "error": format!("Failed to load configuration: {e}") })),
+            )
+                .into_response();
+        }
+    };
+
+    let repo = match normalize_repo_slug(&req.repo, &cfg) {
+        Ok(r) => r,
         Err(msg) => {
             return (
                 StatusCode::BAD_REQUEST,

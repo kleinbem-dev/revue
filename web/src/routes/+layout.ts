@@ -17,6 +17,7 @@ let cachedProviders: ProviderStatus[] | null = null;
 let cachedReviews: ReviewRecord[] | null = null;
 let cachedVersion = '0.1.0';
 let cachedForgeUrl: string | null = null;
+let reviewsGeneration = 0;
 
 const initialDefaultMetrics: DaemonMetrics = {
 	total_reviews: 0,
@@ -61,6 +62,7 @@ export const load: LayoutLoad = async ({ fetch, depends }) => {
 	depends('app:reviews');
 
 	let statusOk = false;
+	let reviewsOk = false;
 	let authRequired = false;
 
 	async function loadStatus() {
@@ -104,8 +106,10 @@ export const load: LayoutLoad = async ({ fetch, depends }) => {
 	}
 
 	async function loadReviews() {
+		const generation = ++reviewsGeneration;
 		try {
 			const reviewsRes = await apiFetch('/api/reviews', { signal: AbortSignal.timeout(5000) }, fetch);
+			if (generation !== reviewsGeneration) return;
 			if (reviewsRes.status === 401 || reviewsRes.status === 403) {
 				authRequired = true;
 				cachedReviews = [];
@@ -113,6 +117,7 @@ export const load: LayoutLoad = async ({ fetch, depends }) => {
 			}
 			if (reviewsRes.ok) {
 				const data: unknown = await reviewsRes.json();
+				if (generation !== reviewsGeneration) return;
 				if (Array.isArray(data)) {
 					cachedReviews = (data as RawReviewRecord[]).map((r) => {
 						const findings = Array.isArray(r.findings) ? r.findings.map(mapApiFinding) : [];
@@ -152,6 +157,7 @@ export const load: LayoutLoad = async ({ fetch, depends }) => {
 							findings
 						};
 					});
+					reviewsOk = true;
 				}
 			}
 		} catch (err) {
@@ -168,6 +174,7 @@ export const load: LayoutLoad = async ({ fetch, depends }) => {
 		providers: cachedProviders ?? [],
 		reviews: cachedReviews ?? [],
 		statusOk,
+		reviewsOk,
 		authRequired
 	};
 };

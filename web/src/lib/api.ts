@@ -4,13 +4,18 @@ const API_KEY_STORAGE_KEY = 'revue-api-key';
 
 export const authEvents = new EventTarget();
 
+let inMemoryApiKey = '';
+
 export function getStoredApiKey(): string {
 	try {
-		if (typeof localStorage === 'undefined') return '';
-		return localStorage.getItem(API_KEY_STORAGE_KEY)?.trim() ?? '';
+		if (typeof localStorage !== 'undefined') {
+			const stored = localStorage.getItem(API_KEY_STORAGE_KEY)?.trim() ?? '';
+			if (stored) return stored;
+		}
 	} catch {
-		return '';
+		// Fall back to in-memory session key when localStorage is blocked
 	}
+	return inMemoryApiKey;
 }
 
 export function setStoredApiKey(key: string): void {
@@ -22,9 +27,13 @@ export function setStoredApiKey(key: string): void {
 			} else {
 				localStorage.removeItem(API_KEY_STORAGE_KEY);
 			}
+			inMemoryApiKey = '';
+		} else {
+			inMemoryApiKey = trimmed;
 		}
 	} catch {
-		// Ignore storage quota / privacy mode errors
+		// Keep key in memory for the current session when storage is unavailable
+		inMemoryApiKey = trimmed;
 	}
 	authEvents.dispatchEvent(new Event('change'));
 }

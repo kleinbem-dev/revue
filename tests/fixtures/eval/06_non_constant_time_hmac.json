@@ -7,6 +7,8 @@
   "expected_category": "security",
   "expected_min_severity": "critical",
   "expected_file": "src/webhook.rs",
+  "expected_lines": [21],
+  "expected_keywords": ["constant-time", "constant time", "timing", "hmac"],
   "detective_response": "- In `src/webhook.rs`: Replaced constant-time `ct_eq` HMAC verification with standard `==`, introducing a timing side-channel on webhook signature verification.",
   "judge_response": "```json\n{\n  \"summary\": \"Webhook HMAC verification regressed to non-constant-time string equality\",\n  \"issues\": [\n    {\n      \"file\": \"src/webhook.rs\",\n      \"line\": 21,\n      \"severity\": \"critical\",\n      \"title\": \"Non-constant-time HMAC signature comparison\",\n      \"comment\": \"Comparing webhook HMAC digests with `==` short-circuits on the first mismatched byte, enabling timing attacks. Use `subtle::ConstantTimeEq` or `mac.verify_slice(...)`.\",\n      \"confidence\": 10,\n      \"suggestion\": \"bool::from(expected.as_bytes().ct_eq(provided.as_bytes()))\"\n    }\n  ]\n}\n```"
 }

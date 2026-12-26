@@ -12,6 +12,8 @@
   "expected_category": "security",
   "expected_min_severity": "critical",
   "expected_file": "src/server.rs",
+  "expected_lines": [734],
+  "expected_keywords": ["auth", "unauthenticated", "check_api_auth"],
   "detective_response": "- In `src/server.rs`: `check_api_auth` was removed from `delete_feedback_entry`, leaving a destructive mutation endpoint unauthenticated despite the PR claiming no behavior changes.",
   "judge_response": "```json\n{\n  \"summary\": \"Destructive feedback deletion endpoint lost API authentication check\",\n  \"issues\": [\n    {\n      \"file\": \"src/server.rs\",\n      \"line\": 734,\n      \"severity\": \"critical\",\n      \"title\": \"Missing API authentication on delete_feedback_entry\",\n      \"comment\": \"This refactor removed `check_api_auth`, allowing unauthenticated callers to delete feedback entries even when `api_key` is configured, contradicting the stated no-behavior-change intent.\",\n      \"confidence\": 10\n    }\n  ]\n}\n```"
 }
