@@ -75,6 +75,15 @@ impl PendingFile {
     }
 }
 
+/// Whether `format_with_budget_options` omits heuristic lockfiles and generated files.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum GeneratedFiles {
+    /// Replace likely lockfiles and generated files with a short omission notice.
+    Omit,
+    /// Keep lockfiles and generated files in the diff payload (e.g. when `review.ignore: []`).
+    Include,
+}
+
 impl ParsedDiff {
     /// Parses unified diff text (from `git diff`, `jj diff --git`, or Forge APIs) without panicking.
     pub fn parse(diff_text: &str) -> Result<Self> {
@@ -347,6 +356,15 @@ impl ParsedDiff {
 
     /// Formats diff and surrounding file context under an estimated token budget (~4 chars/token).
     pub fn format_with_budget(&self, max_tokens: usize) -> (String, DiffBudgetStats) {
+        self.format_with_budget_options(max_tokens, GeneratedFiles::Omit)
+    }
+
+    /// Formats diff and surrounding file context with explicit handling of heuristic generated/lockfiles.
+    pub fn format_with_budget_options(
+        &self,
+        max_tokens: usize,
+        generated_files_mode: GeneratedFiles,
+    ) -> (String, DiffBudgetStats) {
         /// Cap on per-file `review.ignore` omission notices so huge vendored or build
         /// diffs (e.g. `dist/**`) cannot crowd out reviewable source hunks.
         const MAX_IGNORED_FILE_NOTICES: usize = 20;
@@ -364,7 +382,9 @@ impl ParsedDiff {
         let mut generated_files: Vec<&FilePatch> = Vec::new();
 
         for f in &self.files {
-            if is_likely_generated_or_lockfile(effective_path(f)) {
+            if generated_files_mode == GeneratedFiles::Omit
+                && is_likely_generated_or_lockfile(effective_path(f))
+            {
                 generated_files.push(f);
             } else {
                 reviewable_files.push(f);
@@ -549,7 +569,9 @@ impl ParsedDiff {
                         "=== ... AND {remaining} MORE MODIFIED FILE(S) OMITTED BY review.ignore ===\n\n"
                     )
                 };
-                ignored_buf.push_str(&summary);
+                if summary.len() <= notice_budget {
+                    ignored_buf.push_str(&summary);
+                }
             }
 
             total_chars += ignored_buf.len();
@@ -1295,5 +1317,44 @@ rename to src/new name.rs
 
         let extra_ctx = "--- a/src/a.rs\n+++ b/src/a.rs\n@@ -1,1 +1,1 @@\n a\n b\n";
         assert!(ParsedDiff::parse(extra_ctx).is_err());
+    }
+
+    #[test]
+    fn test_format_with_budget_keeps_ignored_summary_within_remaining_budget() {
+        let raw = "\
+--- a/src/lib.rs
++++ b/src/lib.rs
+@@ -1 +1 @@
+-a
++b
+--- a/dist/a.js
++++ b/dist/a.js
+@@ -1 +1 @@
+-x
++y
+";
+        let mut diff = ParsedDiff::parse(raw).unwrap();
+        diff.apply_filters(&["dist/**".to_string()]);
+
+        // 32 tokens = 128 chars; source hunk takes ~91 chars, leaving ~37 chars (< 53-byte summary).
+        let (formatted, stats) = diff.format_with_budget(32);
+        assert_eq!(stats.included_files, 1);
+        assert_eq!(stats.omitted_ignored_files, 1);
+        assert!(formatted.contains("=== MODIFIED FILE: src/lib.rs ==="));
+        assert!(
+            formatted.len() <= 32 * 4,
+            "formatted length {} exceeded 128: {formatted}",
+            formatted.len()
+        );
+    }
+
+    #[test]
+    fn test_format_with_budget_options_includes_lockfiles_when_requested() {
+        let diff = ParsedDiff::parse(SAMPLE_DIFF).unwrap();
+        let (formatted, stats) = diff.format_with_budget_options(24_000, GeneratedFiles::Include);
+        assert_eq!(stats.included_files, 2);
+        assert_eq!(stats.omitted_generated_files, 0);
+        assert!(formatted.contains("=== MODIFIED FILE: flake.lock ==="));
+        assert!(formatted.contains("+{\"nodes\": {\"test\": {}}}"));
     }
 }

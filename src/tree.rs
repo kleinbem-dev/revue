@@ -21,11 +21,74 @@ fn isolated_tokio_git(repo_root: &Path) -> tokio::process::Command {
     cmd
 }
 
+/// Extracts the trailing `owner/repo` slug from an HTTPS, SSH, or SCP-like git remote URL.
+fn extract_remote_owner_repo(remote_url: &str) -> Option<String> {
+    let trimmed = remote_url
+        .trim()
+        .trim_end_matches('/')
+        .trim_end_matches(".git");
+    let path_part = if let Some(rest) = trimmed.split_once("://").map(|(_, r)| r) {
+        rest.split_once('/').map(|(_, p)| p)?
+    } else if let Some((_, p)) = trimmed.split_once(':') {
+        p
+    } else {
+        return None;
+    };
+    let segments: Vec<&str> = path_part.split('/').filter(|s| !s.is_empty()).collect();
+    if segments.len() >= 2 {
+        Some(format!(
+            "{}/{}",
+            segments[segments.len() - 2],
+            segments[segments.len() - 1]
+        ))
+    } else {
+        None
+    }
+}
+
+fn cwd_matches_repo(canon: &Path, repo_arg: &str, repo_basename: &str) -> bool {
+    if canon.file_name().and_then(|n| n.to_str()) != Some(repo_basename) {
+        return false;
+    }
+    if !repo_arg.contains('/') {
+        return true;
+    }
+    if canon.ends_with(Path::new(repo_arg)) {
+        return true;
+    }
+    let expected = {
+        let segs: Vec<&str> = repo_arg.split('/').collect();
+        if segs.len() >= 2 {
+            format!("{}/{}", segs[segs.len() - 2], segs[segs.len() - 1])
+        } else {
+            repo_arg.to_string()
+        }
+    };
+    let mut cmd = std::process::Command::new("git");
+    cmd.current_dir(canon).args(["remote", "get-url", "origin"]);
+    for var in GIT_REPO_ENV_VARS {
+        cmd.env_remove(var);
+    }
+    if let Ok(out) = cmd.output()
+        && out.status.success()
+    {
+        let raw = String::from_utf8_lossy(&out.stdout);
+        if let Some(slug) = extract_remote_owner_repo(&raw) {
+            return slug.eq_ignore_ascii_case(&expected);
+        }
+    }
+    false
+}
+
 /// Resolves the filesystem root of the given repository against current working directory or fleet roots.
 pub fn resolve_repo_root(repo_arg: &str) -> Option<PathBuf> {
-    // Reject empty segments (including leading/trailing '/'), traversal, git metadata, and hidden dirs (except .github)
+    // Reject empty segments (including leading/trailing '/'), traversal, git metadata,
+    // unsafe characters (including Windows drive prefixes `:` and `\`), and hidden dirs (except .github).
     if repo_arg.split('/').any(|seg| {
         seg.is_empty()
+            || !seg
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_' || c == '.')
             || seg == ".."
             || seg == "."
             || seg == ".git"
@@ -35,13 +98,7 @@ pub fn resolve_repo_root(repo_arg: &str) -> Option<PathBuf> {
     }
 
     let repo_basename = repo_arg.rsplit('/').next().unwrap_or(repo_arg);
-    if repo_basename.is_empty()
-        || repo_basename == ".git"
-        || (repo_basename != ".github"
-            && !repo_basename
-                .chars()
-                .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_' || c == '.'))
-    {
+    if repo_basename.is_empty() {
         return None;
     }
 
@@ -49,7 +106,7 @@ pub fn resolve_repo_root(repo_arg: &str) -> Option<PathBuf> {
     let cwd = PathBuf::from(".");
     if (cwd.join(".git").exists() || cwd.join(".jj").exists())
         && let Ok(canon) = cwd.canonicalize()
-        && canon.file_name().and_then(|n| n.to_str()) == Some(repo_basename)
+        && cwd_matches_repo(&canon, repo_arg, repo_basename)
     {
         return Some(canon);
     }
@@ -248,7 +305,7 @@ async fn fetch_refspec_into_bare(
         .env("GIT_ASKPASS", "");
 
     let is_http = remote_url.starts_with("https://") || remote_url.starts_with("http://");
-    let origin_allowed = git_auth_origin.is_none_or(|allowed| {
+    let origin_allowed = git_auth_origin.is_some_and(|allowed| {
         reqwest::Url::parse(remote_url)
             .ok()
             .is_some_and(|u| u.origin().ascii_serialization() == allowed)
@@ -256,7 +313,6 @@ async fn fetch_refspec_into_bare(
 
     if is_http
         && origin_allowed
-        && (remote_url.starts_with("https://") || git_auth_origin.is_some())
         && let Some(tok) = git_token.map(str::trim).filter(|t| !t.is_empty())
     {
         let basic =
@@ -271,6 +327,7 @@ async fn fetch_refspec_into_bare(
                 "REVUE_GIT_AUTH_HEADER",
                 format!("AUTHORIZATION: basic {}", basic),
             )
+            .args(["-c", "http.followRedirects=false"])
             .arg(format!(
                 "--config-env=http.{}.extraHeader=REVUE_GIT_AUTH_HEADER",
                 origin_prefix
@@ -466,43 +523,62 @@ impl EphemeralTreeGuard {
                     return None;
                 }
 
-                if let Some(pr) = pr_number {
-                    info!(
-                        "Commit '{}' not found locally; shallow-fetching pull/{}/head for {}...",
-                        head_sha, pr, repo_name
-                    );
-                    let refspec = format!("refs/pull/{}/head", pr);
-                    fetch_refspec_into_bare(
-                        &bare_dir,
-                        &remote_url,
-                        &refspec,
-                        git_token,
-                        git_auth_origin,
-                        ssh_command.as_deref(),
-                    )
-                    .await;
-                    // Recover if the PR tip advanced past head_sha after metadata was fetched.
-                    if !has_git_commit(&bare_dir, true, head_sha).await {
-                        fetch_refspec_into_bare(
-                            &bare_dir,
-                            &remote_url,
-                            head_sha,
-                            git_token,
-                            git_auth_origin,
-                            ssh_command.as_deref(),
-                        )
-                        .await;
+                let fetch_from_remote = |url: String, ssh_cmd: Option<String>| {
+                    let bare_dir = bare_dir.clone();
+                    async move {
+                        if let Some(pr) = pr_number {
+                            info!(
+                                "Commit '{}' not found locally; shallow-fetching pull/{}/head for {}...",
+                                head_sha, pr, repo_name
+                            );
+                            let refspec = format!("refs/pull/{}/head", pr);
+                            fetch_refspec_into_bare(
+                                &bare_dir,
+                                &url,
+                                &refspec,
+                                git_token,
+                                git_auth_origin,
+                                ssh_cmd.as_deref(),
+                            )
+                            .await;
+                            // Recover if the PR tip advanced past head_sha after metadata was fetched.
+                            if !has_git_commit(&bare_dir, true, head_sha).await {
+                                fetch_refspec_into_bare(
+                                    &bare_dir,
+                                    &url,
+                                    head_sha,
+                                    git_token,
+                                    git_auth_origin,
+                                    ssh_cmd.as_deref(),
+                                )
+                                .await;
+                            }
+                        } else {
+                            fetch_refspec_into_bare(
+                                &bare_dir,
+                                &url,
+                                head_sha,
+                                git_token,
+                                git_auth_origin,
+                                ssh_cmd.as_deref(),
+                            )
+                            .await;
+                        }
                     }
-                } else {
-                    fetch_refspec_into_bare(
-                        &bare_dir,
-                        &remote_url,
-                        head_sha,
-                        git_token,
-                        git_auth_origin,
-                        ssh_command.as_deref(),
-                    )
-                    .await;
+                };
+
+                fetch_from_remote(remote_url.clone(), ssh_command).await;
+
+                if !has_git_commit(&bare_dir, true, head_sha).await
+                    && let Some(fb) = fallback_clone_url
+                        .map(str::trim)
+                        .filter(|u| !u.is_empty() && *u != remote_url)
+                {
+                    info!(
+                        "Commit '{}' absent on local origin; retrying shallow fetch against configured forge for {}...",
+                        head_sha, repo_name
+                    );
+                    fetch_from_remote(fb.to_string(), None).await;
                 }
 
                 if !has_git_commit(&bare_dir, true, head_sha).await {
@@ -657,11 +733,32 @@ mod tests {
         assert!(resolve_repo_root("evil$foo").is_none());
         assert!(resolve_repo_root("/tmp/other-repo").is_none());
         assert!(resolve_repo_root("owner//repo").is_none());
+        assert!(resolve_repo_root("C:/x/repo").is_none());
+        assert!(resolve_repo_root("owner\\repo").is_none());
+        assert!(resolve_repo_root("owner:extra/repo").is_none());
         assert!(resolve_repo_root("").is_none());
 
         // Exact .github repository is permitted by validation
         // (will return None if not present in CWD/workspace root, but passes path validation)
         let _ = resolve_repo_root("owner/.github");
+    }
+
+    #[test]
+    fn test_cwd_matches_repo_checks_owner_identity() {
+        let base = std::env::temp_dir().join(format!(
+            "revue-cwd-identity-test-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let _cleanup = TempDirCleanup(base.clone());
+        let team_a_app = base.join("team-a/app");
+        std::fs::create_dir_all(&team_a_app).unwrap();
+        assert!(cwd_matches_repo(&team_a_app, "team-a/app", "app"));
+        assert!(!cwd_matches_repo(&team_a_app, "team-b/app", "app"));
+        assert!(cwd_matches_repo(&team_a_app, "app", "app"));
     }
 
     #[cfg(unix)]
@@ -871,5 +968,79 @@ mod tests {
         };
 
         assert!(!extracted_path.exists());
+    }
+
+    #[tokio::test]
+    async fn test_ephemeral_tree_falls_back_to_forge_when_local_origin_lacks_commit() {
+        use std::process::Command as StdCommand;
+
+        let base = std::env::temp_dir().join(format!(
+            "revue-forge-fallback-test-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let _cleanup = TempDirCleanup(base.clone());
+        let stale_origin = base.join("stale-origin");
+        let forge_remote = base.join("forge-remote");
+        let local_dir = base.join("local-checkout");
+        std::fs::create_dir_all(&stale_origin).unwrap();
+        std::fs::create_dir_all(forge_remote.join("src")).unwrap();
+        std::fs::create_dir_all(&local_dir).unwrap();
+
+        let run_git = |dir: &Path, args: &[&str]| {
+            let mut cmd = StdCommand::new("git");
+            cmd.current_dir(dir)
+                .args(args)
+                .env("GIT_CONFIG_NOSYSTEM", "1")
+                .env("GIT_CONFIG_GLOBAL", "/dev/null")
+                .env("GIT_AUTHOR_NAME", "Test")
+                .env("GIT_AUTHOR_EMAIL", "test@example.com")
+                .env("GIT_COMMITTER_NAME", "Test")
+                .env("GIT_COMMITTER_EMAIL", "test@example.com");
+            for var in GIT_REPO_ENV_VARS {
+                cmd.env_remove(var);
+            }
+            let out = cmd.output().unwrap();
+            assert!(
+                out.status.success(),
+                "git {args:?} failed: {}",
+                String::from_utf8_lossy(&out.stderr)
+            );
+            String::from_utf8_lossy(&out.stdout).trim().to_string()
+        };
+
+        run_git(&stale_origin, &["init", "--bare", "-q"]);
+        run_git(&forge_remote, &["init", "-q"]);
+        std::fs::write(
+            forge_remote.join("src/forge.rs"),
+            "pub fn from_forge() -> bool { true }\n",
+        )
+        .unwrap();
+        run_git(&forge_remote, &["add", "."]);
+        run_git(&forge_remote, &["commit", "-q", "-m", "forge commit"]);
+        let sha = run_git(&forge_remote, &["rev-parse", "HEAD"]);
+
+        run_git(&local_dir, &["init", "-q"]);
+        run_git(&local_dir, &["remote", "add", "origin", "../stale-origin"]);
+
+        let guard = EphemeralTreeGuard::prepare_inner(
+            Some(&local_dir),
+            "owner/demo-repo",
+            &sha,
+            None,
+            None,
+            None,
+            Some(forge_remote.to_str().unwrap()),
+        )
+        .await
+        .expect("fallback to configured forge URL should succeed");
+
+        assert_eq!(
+            std::fs::read_to_string(guard.as_ref().join("src/forge.rs")).unwrap(),
+            "pub fn from_forge() -> bool { true }\n"
+        );
     }
 }

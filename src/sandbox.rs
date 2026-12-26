@@ -100,7 +100,15 @@ fn claude_login_paths() -> Vec<PathBuf> {
 }
 
 fn gemini_login_paths() -> Vec<PathBuf> {
-    home().map(|h| vec![h.join(".gemini")]).unwrap_or_default()
+    home()
+        .map(|h| {
+            vec![
+                h.join(".gemini"),
+                h.join(".config/gemini/api_key"),
+                h.join(".config/google/api_key"),
+            ]
+        })
+        .unwrap_or_default()
 }
 
 static DATABASE_URL: std::sync::OnceLock<String> = std::sync::OnceLock::new();
@@ -408,6 +416,19 @@ mod tests {
         assert!(
             semgrep.contains(&"CLAUDE_CODE_OAUTH_TOKEN") && semgrep.contains(&"GEMINI_API_KEY")
         );
+
+        let gemini_paths = gemini_login_paths();
+        assert!(
+            gemini_paths
+                .iter()
+                .any(|p| p.ends_with(".config/gemini/api_key"))
+        );
+        assert!(
+            gemini_paths
+                .iter()
+                .any(|p| p.ends_with(".config/google/api_key"))
+        );
+        assert!(gemini_paths.iter().any(|p| p.ends_with(".gemini")));
     }
 
     /// Runs `sh -c script` under Landlock hiding `hidden`; `None` if the kernel lacks it.

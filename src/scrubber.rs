@@ -13,7 +13,7 @@ static RULES: LazyLock<Vec<(Regex, RuleReplacement)>> = LazyLock::new(|| {
     vec![
         (
             Regex::new(
-                r"(?s)-----BEGIN [A-Z0-9 ]+PRIVATE KEY-----.*?-----END [A-Z0-9 ]+PRIVATE KEY-----",
+                r"(?s)-----BEGIN (?:[A-Z0-9 ]+ )?PRIVATE KEY-----.*?-----END (?:[A-Z0-9 ]+ )?PRIVATE KEY-----",
             )
             .unwrap(),
             RuleReplacement::Marker("[REDACTED_SECRET:PRIVATE_KEY]"),
@@ -35,13 +35,13 @@ static RULES: LazyLock<Vec<(Regex, RuleReplacement)>> = LazyLock::new(|| {
         ),
         (
             Regex::new(
-                r#"(?i)\b(?:aws_secret_access_key|aws_secret_key)\b\s*[:=]\s*["']?([A-Za-z0-9/+=]{40})["']?"#,
+                r#"(?i)(?:"(?:aws_secret_access_key|aws_secret_key)"|'(?:aws_secret_access_key|aws_secret_key)'|\b(?:aws_secret_access_key|aws_secret_key)\b)\s*[:=]\s*["']?([A-Za-z0-9/+=]{40})["']?"#,
             )
             .unwrap(),
             RuleReplacement::AwsSecret,
         ),
         (
-            Regex::new(r"\bAIza[0-9A-Za-z\-_]{35}\b").unwrap(),
+            Regex::new(r"\bAIza[0-9A-Za-z\-_]{35}").unwrap(),
             RuleReplacement::Marker("[REDACTED_SECRET:GOOGLE_API_KEY]"),
         ),
         (
@@ -62,18 +62,40 @@ static RULES: LazyLock<Vec<(Regex, RuleReplacement)>> = LazyLock::new(|| {
             RuleReplacement::Marker("Bearer [REDACTED_SECRET:JWT]"),
         ),
         (
-            Regex::new(r"(?i)([a-z]+://[^:\s]+:)([^@\s/]+)(@[^/\s]+)").unwrap(),
+            Regex::new(r"(?i)([a-z]+://[^:\s/@]+:)([^\s/?#]+)(@[^@\s/?#]+)").unwrap(),
             RuleReplacement::UriPassword,
         ),
         (
             Regex::new(
-                r#"(?i)(?:"(?:password|secret_key|api_key|auth_token|client_secret|access_token|private_key|token)"|'(?:password|secret_key|api_key|auth_token|client_secret|access_token|private_key|token)'|\b(?:password|secret_key|api_key|auth_token|client_secret|access_token|private_key|token)\b)\s*[:=]\s*(?:"([^"\\]*(?:\\.[^"\\]*)*)"|'([^'\\]*(?:\\.[^"\\]*)*)'|([^"'\s\r\n]{8,}))"#,
+                r#"(?i)(?:"((?:[A-Za-z0-9_]*_)?(?:password|secret_key|api_key|auth_token|client_secret|access_token|private_key|token))"|'((?:[A-Za-z0-9_]*_)?(?:password|secret_key|api_key|auth_token|client_secret|access_token|private_key|token))'|\b((?:[A-Za-z0-9_]*_)?(?:password|secret_key|api_key|auth_token|client_secret|access_token|private_key|token))\b)\s*[:=]\s*(?:"([^"\\]*(?:\\.[^"\\]*)*)"|'([^'\\]*(?:\\.[^'\\]*)*)'|([^"'\s\r\n]+))"#,
             )
             .unwrap(),
             RuleReplacement::CredentialAssignment,
         ),
     ]
 });
+
+fn is_non_secret_unquoted_password_token(val: &str) -> bool {
+    matches!(
+        val.trim_end_matches([',', ';', ')', '}', ']'])
+            .to_ascii_lowercase()
+            .as_str(),
+        "" | "null"
+            | "none"
+            | "nil"
+            | "true"
+            | "false"
+            | "string"
+            | "str"
+            | "&str"
+            | "number"
+            | "bool"
+            | "boolean"
+            | "undefined"
+            | "any"
+            | "unknown"
+    )
+}
 
 fn is_complete_marker(v: &str) -> bool {
     v.starts_with("[REDACTED_SECRET:")
@@ -115,26 +137,42 @@ pub fn scrub_diff(diff: &str) -> (String, usize) {
             }),
             RuleReplacement::CredentialAssignment => {
                 re.replace_all(&sanitized, |caps: &Captures| {
-                    let full = &caps[0];
-                    let val = caps
+                    let Some(full_match) = caps.get(0) else {
+                        return String::new();
+                    };
+                    let full = full_match.as_str();
+                    let key = caps
                         .get(1)
                         .or_else(|| caps.get(2))
                         .or_else(|| caps.get(3))
-                        .map(|m| m.as_str())
-                        .unwrap_or("");
-                    if val.len() < 8 || is_complete_marker(val) {
+                        .map(|m| m.as_str().to_ascii_lowercase())
+                        .unwrap_or_default();
+                    let is_password = key == "password" || key.ends_with("_password");
+                    let unquoted = caps.get(6).is_some();
+                    let Some(val_match) =
+                        caps.get(4).or_else(|| caps.get(5)).or_else(|| caps.get(6))
+                    else {
+                        return full.to_string();
+                    };
+                    let val = val_match.as_str();
+                    if val.is_empty() || is_complete_marker(val) {
+                        return full.to_string();
+                    }
+                    if is_password {
+                        if unquoted && is_non_secret_unquoted_password_token(val) {
+                            return full.to_string();
+                        }
+                    } else if val.len() < 8 {
                         return full.to_string();
                     }
                     rule_hits += 1;
-                    if let Some(pos) = full.rfind(val) {
-                        format!(
-                            "{}[REDACTED_SECRET:CREDENTIAL]{}",
-                            &full[..pos],
-                            &full[pos + val.len()..]
-                        )
-                    } else {
-                        full.to_string()
-                    }
+                    let rel_start = val_match.start() - full_match.start();
+                    let rel_end = val_match.end() - full_match.start();
+                    format!(
+                        "{}[REDACTED_SECRET:CREDENTIAL]{}",
+                        &full[..rel_start],
+                        &full[rel_end..]
+                    )
                 })
             }
         };
@@ -287,5 +325,86 @@ mod tests {
         assert!(!scrubbed.contains(&gitlab));
         assert!(!scrubbed.contains(&anthropic));
         assert!(!scrubbed.contains("SflKxwRJSMeKKF2QT4fwpMeJf36POk6yJV_adQssw5c"));
+    }
+
+    #[test]
+    fn test_scrub_unlabelled_private_key_block() {
+        let diff = "+-----BEGIN PRIVATE KEY-----\n+MIIEvQIBADANBgkqhkiG9w0BAQE\n+-----END PRIVATE KEY-----\n";
+        let (scrubbed, count) = scrub_diff(diff);
+        assert_eq!(count, 1);
+        assert!(scrubbed.contains("[REDACTED_SECRET:PRIVATE_KEY]"));
+        assert!(!scrubbed.contains("MIIEvQIBADANBgkqhkiG9w0BAQE"));
+    }
+
+    #[test]
+    fn test_scrub_quoted_aws_secret_key_and_hyphen_google_key() {
+        let json = r#"{"aws_secret_access_key": "wJalrXUtnFEMI/K7MDENG/bPxRfiCY1234567890"}"#; // gitleaks:allow
+        let (scrubbed_json, count_aws) = scrub_diff(json);
+        assert_eq!(count_aws, 1);
+        assert_eq!(
+            scrubbed_json,
+            r#"{"aws_secret_access_key": "[REDACTED_SECRET:AWS_SECRET_KEY]"}"#
+        );
+
+        let google = format!("key = \"AIza{}-\"", "a".repeat(34));
+        let (scrubbed_google, count_g) = scrub_diff(&google);
+        assert_eq!(count_g, 1);
+        assert_eq!(
+            scrubbed_google,
+            "key = \"[REDACTED_SECRET:GOOGLE_API_KEY]\""
+        );
+    }
+
+    #[test]
+    fn test_scrub_uri_password_with_embedded_at() {
+        let uri = "postgres://admin:pass@phrase@db.example:5432/revue?ssl=true";
+        let (scrubbed, count) = scrub_diff(uri);
+        assert_eq!(count, 1);
+        assert_eq!(
+            scrubbed,
+            "postgres://admin:[REDACTED_SECRET:URI_PASSWORD]@db.example:5432/revue?ssl=true"
+        );
+        assert!(!scrubbed.contains("phrase"));
+
+        let safe = "https://example.com:8080/path?user=a@b.com";
+        let (unchanged, count_safe) = scrub_diff(safe);
+        assert_eq!(count_safe, 0);
+        assert_eq!(unchanged, safe);
+    }
+
+    #[test]
+    fn test_scrub_single_quoted_escapes_env_suffixes_and_short_passwords() {
+        let single_quoted = r#"password = 'ab\\"cd1234'"#;
+        let (scrubbed_sq, count_sq) = scrub_diff(single_quoted);
+        assert_eq!(count_sq, 1);
+        assert_eq!(scrubbed_sq, "password = '[REDACTED_SECRET:CREDENTIAL]'");
+
+        let env_pw = "DB_PASSWORD=custom_secret_123\nFORGEJO_TOKEN=tok_value_987654\n";
+        let (scrubbed_env, count_env) = scrub_diff(env_pw);
+        assert_eq!(count_env, 2);
+        assert!(scrubbed_env.contains("DB_PASSWORD=[REDACTED_SECRET:CREDENTIAL]"));
+        assert!(scrubbed_env.contains("FORGEJO_TOKEN=[REDACTED_SECRET:CREDENTIAL]"));
+
+        let short_quoted = r#"password = "hunter2""#;
+        let (scrubbed_short_q, count_short_q) = scrub_diff(short_quoted);
+        assert_eq!(count_short_q, 1);
+        assert_eq!(
+            scrubbed_short_q,
+            r#"password = "[REDACTED_SECRET:CREDENTIAL]""#
+        );
+
+        let short_unquoted = "DB_PASSWORD=abc123\n";
+        let (scrubbed_short_u, count_short_u) = scrub_diff(short_unquoted);
+        assert_eq!(count_short_u, 1);
+        assert_eq!(
+            scrubbed_short_u,
+            "DB_PASSWORD=[REDACTED_SECRET:CREDENTIAL]\n"
+        );
+
+        // Type annotations and empty strings stay untouched.
+        let types = "pub password: String,\nlet password = \"\";\nlet max_token = 1000;\n";
+        let (scrubbed_types, count_types) = scrub_diff(types);
+        assert_eq!(count_types, 0);
+        assert_eq!(scrubbed_types, types);
     }
 }
