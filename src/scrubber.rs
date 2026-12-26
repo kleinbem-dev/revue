@@ -4,6 +4,7 @@ use tracing::info;
 
 enum RuleReplacement {
     Marker(&'static str),
+    PrivateKey,
     UriPassword,
     AwsSecret,
     CredentialAssignment,
@@ -16,7 +17,7 @@ static RULES: LazyLock<Vec<(Regex, RuleReplacement)>> = LazyLock::new(|| {
                 r"(?s)-----BEGIN (?:[A-Z0-9 ]+ )?PRIVATE KEY-----.*?-----END (?:[A-Z0-9 ]+ )?PRIVATE KEY-----",
             )
             .unwrap(),
-            RuleReplacement::Marker("[REDACTED_SECRET:PRIVATE_KEY]"),
+            RuleReplacement::PrivateKey,
         ),
         (
             Regex::new(
@@ -62,12 +63,15 @@ static RULES: LazyLock<Vec<(Regex, RuleReplacement)>> = LazyLock::new(|| {
             RuleReplacement::Marker("Bearer [REDACTED_SECRET:JWT]"),
         ),
         (
-            Regex::new(r"(?i)([a-z]+://[^:\s/@]+:)([^\s/?#]+)(@[^@\s/?#]+)").unwrap(),
+            Regex::new(
+                r#"(?i)([a-z]+://[^:\s/@"'`,{}\[\]<>]+:)([^\s/?#"'`,{}\[\]<>]+)(@[^@\s/?#"'`,{}\[\]<>]+)"#,
+            )
+            .unwrap(),
             RuleReplacement::UriPassword,
         ),
         (
             Regex::new(
-                r#"(?i)(?:"((?:[A-Za-z0-9_]*_)?(?:password|secret_key|api_key|auth_token|client_secret|access_token|private_key|token))"|'((?:[A-Za-z0-9_]*_)?(?:password|secret_key|api_key|auth_token|client_secret|access_token|private_key|token))'|\b((?:[A-Za-z0-9_]*_)?(?:password|secret_key|api_key|auth_token|client_secret|access_token|private_key|token))\b)\s*[:=]\s*(?:"([^"\\]*(?:\\.[^"\\]*)*)"|'([^'\\]*(?:\\.[^'\\]*)*)'|([^"'\s\r\n]+))"#,
+                r#"(?i)(?:"((?:[A-Za-z0-9_]*_)?(?:password|secret_key|api_key|auth_token|client_secret|access_token|private_key|token))"|'((?:[A-Za-z0-9_]*_)?(?:password|secret_key|api_key|auth_token|client_secret|access_token|private_key|token))'|\b((?:[A-Za-z0-9_]*_)?(?:password|secret_key|api_key|auth_token|client_secret|access_token|private_key|token))\b)(\s*[:=]\s*)(?:"([^"\\]*(?:\\.[^"\\]*)*)"|'([^'\\]*(?:\\.[^'\\]*)*)'|([^"'\s\r\n;&|,)}\]]+))"#,
             )
             .unwrap(),
             RuleReplacement::CredentialAssignment,
@@ -75,26 +79,73 @@ static RULES: LazyLock<Vec<(Regex, RuleReplacement)>> = LazyLock::new(|| {
     ]
 });
 
-fn is_non_secret_unquoted_password_token(val: &str) -> bool {
-    matches!(
-        val.trim_end_matches([',', ';', ')', '}', ']'])
-            .to_ascii_lowercase()
-            .as_str(),
-        "" | "null"
-            | "none"
-            | "nil"
-            | "true"
-            | "false"
-            | "string"
-            | "str"
-            | "&str"
-            | "number"
-            | "bool"
-            | "boolean"
-            | "undefined"
-            | "any"
-            | "unknown"
-    )
+fn is_short_non_secret_password_type_or_sentinel(val: &str, sep: &str) -> bool {
+    if val.len() >= 8 {
+        return false;
+    }
+    let lowered = val.to_ascii_lowercase();
+    if matches!(
+        lowered.as_str(),
+        "" | "null" | "none" | "nil" | "true" | "false"
+    ) {
+        return true;
+    }
+    if sep.contains(':') {
+        return val.starts_with('&')
+            || matches!(
+                lowered.as_str(),
+                "string"
+                    | "str"
+                    | "number"
+                    | "bool"
+                    | "boolean"
+                    | "char"
+                    | "any"
+                    | "unknown"
+                    | "never"
+                    | "void"
+                    | "u8"
+                    | "u16"
+                    | "u32"
+                    | "u64"
+                    | "u128"
+                    | "usize"
+                    | "i8"
+                    | "i16"
+                    | "i32"
+                    | "i64"
+                    | "i128"
+                    | "isize"
+                    | "f32"
+                    | "f64"
+            );
+    }
+    false
+}
+
+fn redact_private_key_preserving_lines(matched: &str) -> String {
+    let mut out = String::new();
+    for (idx, line) in matched.split('\n').enumerate() {
+        if idx > 0 {
+            out.push('\n');
+        }
+        let has_cr = line.ends_with('\r');
+        let clean = line.strip_suffix('\r').unwrap_or(line);
+        if idx == 0 {
+            out.push_str("[REDACTED_SECRET:PRIVATE_KEY]");
+        } else if let Some(first) = clean.as_bytes().first().copied()
+            && matches!(first, b'+' | b'-' | b' ')
+        {
+            out.push(first as char);
+            out.push_str("[REDACTED_SECRET:PRIVATE_KEY]");
+        } else {
+            out.push_str("[REDACTED_SECRET:PRIVATE_KEY]");
+        }
+        if has_cr {
+            out.push('\r');
+        }
+    }
+    out
 }
 
 fn is_complete_marker(v: &str) -> bool {
@@ -119,6 +170,10 @@ pub fn scrub_diff(diff: &str) -> (String, usize) {
                 rule_hits += 1;
                 *marker
             }),
+            RuleReplacement::PrivateKey => re.replace_all(&sanitized, |caps: &Captures| {
+                rule_hits += 1;
+                redact_private_key_preserving_lines(&caps[0])
+            }),
             RuleReplacement::UriPassword => re.replace_all(&sanitized, |caps: &Captures| {
                 let secret = &caps[2];
                 if is_complete_marker(secret) {
@@ -141,16 +196,18 @@ pub fn scrub_diff(diff: &str) -> (String, usize) {
                         return String::new();
                     };
                     let full = full_match.as_str();
-                    let key = caps
+                    let raw_key = caps
                         .get(1)
                         .or_else(|| caps.get(2))
                         .or_else(|| caps.get(3))
-                        .map(|m| m.as_str().to_ascii_lowercase())
-                        .unwrap_or_default();
+                        .map(|m| m.as_str())
+                        .unwrap_or("");
+                    let key = raw_key.to_ascii_lowercase();
+                    let sep = caps.get(4).map(|m| m.as_str()).unwrap_or("");
                     let is_password = key == "password" || key.ends_with("_password");
-                    let unquoted = caps.get(6).is_some();
+                    let unquoted = caps.get(7).is_some();
                     let Some(val_match) =
-                        caps.get(4).or_else(|| caps.get(5)).or_else(|| caps.get(6))
+                        caps.get(5).or_else(|| caps.get(6)).or_else(|| caps.get(7))
                     else {
                         return full.to_string();
                     };
@@ -159,8 +216,22 @@ pub fn scrub_diff(diff: &str) -> (String, usize) {
                         return full.to_string();
                     }
                     if is_password {
-                        if unquoted && is_non_secret_unquoted_password_token(val) {
-                            return full.to_string();
+                        if unquoted {
+                            let next_char = sanitized[full_match.end()..].chars().next();
+                            let is_code_var_assign = raw_key == "password"
+                                && sep.contains('=')
+                                && sep.contains(' ')
+                                && next_char == Some(';')
+                                && val.len() < 8
+                                && val.bytes().all(|b| b.is_ascii_lowercase() || b == b'_');
+                            let is_ref_before_lifetime =
+                                val.starts_with('&') && matches!(next_char, Some('\''));
+                            if is_ref_before_lifetime
+                                || is_code_var_assign
+                                || is_short_non_secret_password_type_or_sentinel(val, sep)
+                            {
+                                return full.to_string();
+                            }
                         }
                     } else if val.len() < 8 {
                         return full.to_string();
@@ -334,6 +405,8 @@ mod tests {
         assert_eq!(count, 1);
         assert!(scrubbed.contains("[REDACTED_SECRET:PRIVATE_KEY]"));
         assert!(!scrubbed.contains("MIIEvQIBADANBgkqhkiG9w0BAQE"));
+        assert_eq!(scrubbed.lines().count(), diff.lines().count());
+        assert!(scrubbed.lines().all(|l| l.starts_with('+')));
     }
 
     #[test]
@@ -370,6 +443,17 @@ mod tests {
         let (unchanged, count_safe) = scrub_diff(safe);
         assert_eq!(count_safe, 0);
         assert_eq!(unchanged, safe);
+
+        // URI password matching must not cross JSON string boundaries into adjacent fields.
+        let json_adjacent =
+            r#"{"url":"postgres://u:firstpass@db","password":"long_prefix@private_suffix"}"#;
+        let (scrubbed_adj, count_adj) = scrub_diff(json_adjacent);
+        assert_eq!(count_adj, 2);
+        assert_eq!(
+            scrubbed_adj,
+            r#"{"url":"postgres://u:[REDACTED_SECRET:URI_PASSWORD]@db","password":"[REDACTED_SECRET:CREDENTIAL]"}"#
+        );
+        assert!(!scrubbed_adj.contains("private_suffix"));
     }
 
     #[test]
@@ -401,10 +485,26 @@ mod tests {
             "DB_PASSWORD=[REDACTED_SECRET:CREDENTIAL]\n"
         );
 
-        // Type annotations and empty strings stay untouched.
-        let types = "pub password: String,\nlet password = \"\";\nlet max_token = 1000;\n";
+        // Shell command separators must not let an unquoted value swallow a following secret.
+        let chained = r#"DB_PASSWORD=abc;API_KEY="super_secret_key_value""#;
+        let (scrubbed_chained, count_chained) = scrub_diff(chained);
+        assert_eq!(count_chained, 2);
+        assert_eq!(
+            scrubbed_chained,
+            r#"DB_PASSWORD=[REDACTED_SECRET:CREDENTIAL];API_KEY="[REDACTED_SECRET:CREDENTIAL]""#
+        );
+
+        // Type declarations, references, and variable assignments stay untouched.
+        let types = concat!(
+            "pub password: String,\n",
+            "fn login<'a>(password: &'a str) {}\n",
+            "let x: u8 = 0; // password: u8\n",
+            "password = pw;\n",
+            "let password = \"\";\n",
+            "let max_token = 1000;\n",
+        );
         let (scrubbed_types, count_types) = scrub_diff(types);
-        assert_eq!(count_types, 0);
+        assert_eq!(count_types, 0, "unexpected redaction: {scrubbed_types}");
         assert_eq!(scrubbed_types, types);
     }
 }

@@ -104,10 +104,10 @@ struct SkillFrontmatter {
     description: Option<String>,
 }
 
-/// Parse YAML frontmatter (between `---` markers)
+/// Parse YAML frontmatter (between unindented `---` markers)
 fn parse_frontmatter(content: &str, fallback_name: &str) -> (String, String, String) {
     let mut lines = content.lines();
-    if lines.next().map(str::trim) != Some("---") {
+    if lines.next().map(str::trim_end) != Some("---") {
         return (
             fallback_name.to_string(),
             String::new(),
@@ -121,7 +121,7 @@ fn parse_frontmatter(content: &str, fallback_name: &str) -> (String, String, Str
 
     for line in lines {
         if !found_closing {
-            if line.trim() == "---" {
+            if line.trim_end() == "---" {
                 found_closing = true;
             } else {
                 fm_lines.push(line);
@@ -434,5 +434,12 @@ mod tests {
         assert_eq!(fallback, "my-skill");
         assert_eq!(literal_desc, "Line one\nLine two");
         assert_eq!(body2, "Instructions here");
+
+        let indented_dashes =
+            "---\nname: Guide\ndescription: |\n  Before\n  ---\n  After\n---\nBody\n";
+        let (guide_name, guide_desc, guide_body) = parse_frontmatter(indented_dashes, "fallback");
+        assert_eq!(guide_name, "Guide");
+        assert_eq!(guide_desc, "Before\n---\nAfter");
+        assert_eq!(guide_body, "Body");
     }
 }

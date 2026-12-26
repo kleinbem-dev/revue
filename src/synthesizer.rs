@@ -184,12 +184,17 @@ pub fn extract_yaml_block(raw_llm_response: &str) -> Result<(String, String)> {
         return Err(anyhow!("Rule entry must contain a 'message' string"));
     }
 
-    for key in ["pattern", "pattern-regex"] {
-        if let Some(val) = first_rule.get(key)
-            && !val.as_str().is_some_and(|s| !s.trim().is_empty())
-        {
-            return Err(anyhow!("Rule entry '{key}' must be a non-empty string"));
-        }
+    if let Some(val) = first_rule.get("pattern")
+        && !val.as_str().is_some_and(|s| !s.trim().is_empty())
+    {
+        return Err(anyhow!("Rule entry 'pattern' must be a non-empty string"));
+    }
+    if let Some(val) = first_rule.get("pattern-regex")
+        && !val.as_str().is_some_and(|s| !s.is_empty())
+    {
+        return Err(anyhow!(
+            "Rule entry 'pattern-regex' must be a non-empty string"
+        ));
     }
     for key in ["patterns", "pattern-either"] {
         if let Some(val) = first_rule.get(key)
@@ -270,11 +275,49 @@ pub use crate::tree::resolve_repo_root;
 
 static FILE_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
+const LEARNED_RULES_LOCK_TIMEOUT: Duration = Duration::from_secs(5);
+
+/// Acquires an exclusive advisory lock on `lock_file` with bounded retries so a stalled holder
+/// cannot block saves indefinitely.
+fn acquire_file_lock_bounded(lock_file: &std::fs::File, timeout: Duration) -> Result<()> {
+    let deadline = std::time::Instant::now() + timeout;
+    let mut backoff = Duration::from_millis(10);
+    loop {
+        match lock_file.try_lock() {
+            Ok(()) => return Ok(()),
+            Err(std::fs::TryLockError::WouldBlock) => {
+                let now = std::time::Instant::now();
+                if now >= deadline {
+                    return Err(anyhow!(
+                        "Timed out after {}ms waiting for learned-rules lock",
+                        timeout.as_millis()
+                    ));
+                }
+                std::thread::sleep(backoff.min(deadline - now));
+                backoff = (backoff * 2).min(Duration::from_millis(100));
+            }
+            Err(std::fs::TryLockError::Error(err)) => {
+                return Err(err)
+                    .context("Failed to acquire inter-process lock for learned-rules.yaml");
+            }
+        }
+    }
+}
+
 /// Atomically appends or merges a newly synthesized Semgrep rule into `.semgrep/learned-rules.yaml`.
-/// Serializes updates both in-process and across processes using an advisory file lock.
+/// Serializes updates both in-process and across processes using a bounded advisory file lock.
 pub async fn append_learned_rule_to_repo(
     repo_root: &Path,
     new_yaml_str: &str,
+) -> Result<(PathBuf, String)> {
+    append_learned_rule_to_repo_with_timeout(repo_root, new_yaml_str, LEARNED_RULES_LOCK_TIMEOUT)
+        .await
+}
+
+async fn append_learned_rule_to_repo_with_timeout(
+    repo_root: &Path,
+    new_yaml_str: &str,
+    lock_timeout: Duration,
 ) -> Result<(PathBuf, String)> {
     let _guard = FILE_LOCK.lock().await;
 
@@ -289,16 +332,31 @@ pub async fn append_learned_rule_to_repo(
         }
 
         let lock_path = semgrep_dir.join(".learned-rules.lock");
-        let lock_file = std::fs::OpenOptions::new()
+        let mut lock_opts = std::fs::OpenOptions::new();
+        lock_opts
             .create(true)
             .read(true)
             .write(true)
-            .truncate(false)
+            .truncate(false);
+        #[cfg(target_os = "linux")]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            lock_opts.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
+        }
+        let lock_file = lock_opts
             .open(&lock_path)
             .context("Failed to open learned-rules lock file")?;
-        lock_file
-            .lock()
-            .context("Failed to acquire inter-process lock for learned-rules.yaml")?;
+        if !lock_file
+            .metadata()
+            .context("Failed to stat learned-rules lock file")?
+            .is_file()
+        {
+            return Err(anyhow!(
+                "Refusing to lock non-regular file {}",
+                lock_path.display()
+            ));
+        }
+        acquire_file_lock_bounded(&lock_file, lock_timeout)?;
 
         let rules_file = semgrep_dir.join("learned-rules.yaml");
 
@@ -524,6 +582,60 @@ Hope this helps!
     patterns: "not-a-list"
 "#;
         assert!(extract_yaml_block(invalid_patterns_list).is_err());
+
+        // Whitespace-only pattern-regex values such as tab or single space are valid regexes.
+        let tab_regex = r#"rules:
+  - id: learned-generic-no-tabs
+    languages: [generic]
+    severity: WARNING
+    message: "Avoid literal tabs"
+    pattern-regex: "\t"
+"#;
+        assert!(extract_yaml_block(tab_regex).is_ok());
+
+        let space_regex = r#"rules:
+  - id: learned-generic-space
+    languages: [generic]
+    severity: WARNING
+    message: "Matches space"
+    pattern-regex: " "
+"#;
+        assert!(extract_yaml_block(space_regex).is_ok());
+    }
+
+    #[tokio::test]
+    async fn test_append_learned_rule_times_out_when_lock_is_held() {
+        let tmp =
+            std::env::temp_dir().join(format!("test-repo-lock-timeout-{}", std::process::id()));
+        let semgrep_dir = tmp.join(".semgrep");
+        std::fs::create_dir_all(&semgrep_dir).unwrap();
+        let lock_path = semgrep_dir.join(".learned-rules.lock");
+        let competing = std::fs::OpenOptions::new()
+            .create(true)
+            .read(true)
+            .write(true)
+            .truncate(false)
+            .open(&lock_path)
+            .unwrap();
+        competing.lock().unwrap();
+
+        let yaml = r#"rules:
+  - id: learned-generic-contended
+    languages: [generic]
+    severity: ERROR
+    message: "Contended"
+    pattern: "secret = ..."
+"#;
+        let err = append_learned_rule_to_repo_with_timeout(&tmp, yaml, Duration::from_millis(60))
+            .await
+            .expect_err("contended lock should fail after bounded timeout");
+        assert!(
+            format!("{err:#}").contains("Timed out"),
+            "unexpected error: {err:#}"
+        );
+
+        drop(competing);
+        let _ = std::fs::remove_dir_all(&tmp);
     }
 
     #[tokio::test]

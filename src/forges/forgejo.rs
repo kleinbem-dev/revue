@@ -115,6 +115,14 @@ impl Forge for ForgejoClient {
     }
 
     async fn fetch_pr_comments(&self, repo: &str, pr_index: u64) -> Result<Vec<DiscussionComment>> {
+        // Cap total time spent on optional discussion retrieval so a slow forge or
+        // heavily reviewed PR cannot starve shared daemon review permits.
+        const TOTAL_COMMENTS_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(15);
+        const PAGE_LIMIT: usize = 50;
+        const MAX_REVIEW_PAGES: usize = 20;
+        const MAX_REVIEWS_TO_FETCH: usize = 30;
+
+        let deadline = tokio::time::Instant::now() + TOTAL_COMMENTS_TIMEOUT;
         let mut comments = Vec::new();
 
         // 1. General issue / PR conversation comments
@@ -122,9 +130,13 @@ impl Forge for ForgejoClient {
             "{}/api/v1/repos/{}/issues/{}/comments?limit=100",
             self.base_url, repo, pr_index
         );
-        if let Ok(res) = self.client.get(&issues_url).send().await {
+        if let Ok(Ok(res)) =
+            tokio::time::timeout_at(deadline, self.client.get(&issues_url).send()).await
+        {
             if res.status().is_success() {
-                if let Ok(val) = res.json::<serde_json::Value>().await {
+                if let Ok(Ok(val)) =
+                    tokio::time::timeout_at(deadline, res.json::<serde_json::Value>()).await
+                {
                     comments.extend(parse_comments_array(&val, false));
                 }
             } else {
@@ -139,15 +151,23 @@ impl Forge for ForgejoClient {
         // 2. Inline review comments via `/pulls/{index}/reviews` -> `/reviews/{id}/comments`.
         // Continue across empty pages while pagination headers indicate more pages, because
         // Forgejo omits other users' pending reviews from a page without shrinking total pages.
-        const PAGE_LIMIT: usize = 50;
-        const MAX_REVIEW_PAGES: usize = 20;
         let mut review_ids = Vec::new();
         for page in 1..=MAX_REVIEW_PAGES {
+            if tokio::time::Instant::now() >= deadline {
+                warn!(
+                    "Timed out fetching Forgejo PR #{} review list after {}s",
+                    pr_index,
+                    TOTAL_COMMENTS_TIMEOUT.as_secs()
+                );
+                break;
+            }
             let reviews_url = format!(
                 "{}/api/v1/repos/{}/pulls/{}/reviews?limit={}&page={}",
                 self.base_url, repo, pr_index, PAGE_LIMIT, page
             );
-            let Ok(res) = self.client.get(&reviews_url).send().await else {
+            let Ok(Ok(res)) =
+                tokio::time::timeout_at(deadline, self.client.get(&reviews_url).send()).await
+            else {
                 break;
             };
             if !res.status().is_success() {
@@ -170,7 +190,9 @@ impl Forge for ForgejoClient {
                 .and_then(|v| v.to_str().ok())
                 .and_then(|s| s.trim().parse::<usize>().ok());
 
-            let Ok(val) = res.json::<serde_json::Value>().await else {
+            let Ok(Ok(val)) =
+                tokio::time::timeout_at(deadline, res.json::<serde_json::Value>()).await
+            else {
                 break;
             };
             let Some(arr) = val.as_array() else {
@@ -193,14 +215,28 @@ impl Forge for ForgejoClient {
             }
         }
 
-        for review_id in review_ids {
+        let start = review_ids.len().saturating_sub(MAX_REVIEWS_TO_FETCH);
+        for &review_id in &review_ids[start..] {
+            if tokio::time::Instant::now() >= deadline {
+                warn!(
+                    "Timed out fetching Forgejo PR #{} inline review comments after {}s",
+                    pr_index,
+                    TOTAL_COMMENTS_TIMEOUT.as_secs()
+                );
+                break;
+            }
             let review_comments_url = format!(
                 "{}/api/v1/repos/{}/pulls/{}/reviews/{}/comments",
                 self.base_url, repo, pr_index, review_id
             );
-            if let Ok(res) = self.client.get(&review_comments_url).send().await {
+            if let Ok(Ok(res)) =
+                tokio::time::timeout_at(deadline, self.client.get(&review_comments_url).send())
+                    .await
+            {
                 if res.status().is_success() {
-                    if let Ok(val) = res.json::<serde_json::Value>().await {
+                    if let Ok(Ok(val)) =
+                        tokio::time::timeout_at(deadline, res.json::<serde_json::Value>()).await
+                    {
                         comments.extend(parse_comments_array(&val, true));
                     }
                 } else {

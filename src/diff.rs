@@ -406,15 +406,22 @@ impl ParsedDiff {
             (classify_file_priority(p), p.to_string())
         });
 
+        let mut omitted_budget_unlisted = 0usize;
         for f in reviewable_files {
             let path_display = effective_path(f);
             if total_chars >= max_chars {
                 stats.omitted_budget_files += 1;
                 let (additions, deletions) = count_patch_lines(f);
-                out.push_str(&format!(
+                let note = format!(
                     "=== FILE OMITTED (EXCEEDS TOKEN BUDGET): {} (+{}, -{}) ===\n\n",
                     path_display, additions, deletions
-                ));
+                );
+                if generated_files_mode == GeneratedFiles::Include {
+                    omitted_budget_unlisted += 1;
+                } else {
+                    total_chars += note.len();
+                    out.push_str(&note);
+                }
                 continue;
             }
 
@@ -435,10 +442,21 @@ impl ParsedDiff {
             if file_header.len() > remaining_chars {
                 stats.omitted_budget_files += 1;
                 let (additions, deletions) = count_patch_lines(f);
-                out.push_str(&format!(
+                let note = format!(
                     "=== FILE OMITTED (EXCEEDS TOKEN BUDGET): {} (+{}, -{}) ===\n\n",
                     path_display, additions, deletions
-                ));
+                );
+                if generated_files_mode == GeneratedFiles::Include {
+                    if note.len() <= remaining_chars {
+                        total_chars += note.len();
+                        out.push_str(&note);
+                    } else {
+                        omitted_budget_unlisted += 1;
+                    }
+                } else {
+                    total_chars += note.len();
+                    out.push_str(&note);
+                }
                 continue;
             }
 
@@ -522,6 +540,16 @@ impl ParsedDiff {
             total_chars += file_buf.len();
             out.push_str(&file_buf);
             stats.included_files += 1;
+        }
+
+        if omitted_budget_unlisted > 0 {
+            let summary = format!(
+                "=== {omitted_budget_unlisted} FILE(S) OMITTED (EXCEEDS TOKEN BUDGET) ===\n\n"
+            );
+            if summary.len() <= max_chars.saturating_sub(total_chars) {
+                total_chars += summary.len();
+                out.push_str(&summary);
+            }
         }
 
         // Prepend `review.ignore` notices into the remaining budget so they never
@@ -1356,5 +1384,28 @@ rename to src/new name.rs
         assert_eq!(stats.omitted_generated_files, 0);
         assert!(formatted.contains("=== MODIFIED FILE: flake.lock ==="));
         assert!(formatted.contains("+{\"nodes\": {\"test\": {}}}"));
+
+        // Tight budget in Include mode must stay within max_chars even when files overflow.
+        let two_locks = "\
+--- a/Cargo.lock
++++ b/Cargo.lock
+@@ -1 +1 @@
+-a
++b
+--- a/flake.lock
++++ b/flake.lock
+@@ -1 +1 @@
+-x
++y
+";
+        let diff2 = ParsedDiff::parse(two_locks).unwrap();
+        let (tight, tight_stats) = diff2.format_with_budget_options(32, GeneratedFiles::Include);
+        assert_eq!(tight_stats.included_files, 1);
+        assert_eq!(tight_stats.omitted_budget_files, 1);
+        assert!(
+            tight.len() <= 32 * 4,
+            "Include mode exceeded 128-byte budget ({}): {tight}",
+            tight.len()
+        );
     }
 }

@@ -46,6 +46,26 @@ fn extract_remote_owner_repo(remote_url: &str) -> Option<String> {
     }
 }
 
+fn parse_jj_remote_origin(output: &str) -> Option<String> {
+    let mut fallback = None;
+    for line in output.lines() {
+        let mut parts = line.split_whitespace();
+        let Some(name) = parts.next() else {
+            continue;
+        };
+        let Some(url) = parts.next() else {
+            continue;
+        };
+        if name == "origin" {
+            return Some(url.to_string());
+        }
+        if fallback.is_none() {
+            fallback = Some(url.to_string());
+        }
+    }
+    fallback
+}
+
 fn cwd_matches_repo(canon: &Path, repo_arg: &str, repo_basename: &str) -> bool {
     if canon.file_name().and_then(|n| n.to_str()) != Some(repo_basename) {
         return false;
@@ -74,6 +94,20 @@ fn cwd_matches_repo(canon: &Path, repo_arg: &str, repo_basename: &str) -> bool {
     {
         let raw = String::from_utf8_lossy(&out.stdout);
         if let Some(slug) = extract_remote_owner_repo(&raw) {
+            return slug.eq_ignore_ascii_case(&expected);
+        }
+    }
+    if canon.join(".jj").exists()
+        && let Ok(out) = std::process::Command::new("jj")
+            .current_dir(canon)
+            .args(["--no-pager", "git", "remote", "list"])
+            .output()
+        && out.status.success()
+    {
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        if let Some(url) = parse_jj_remote_origin(&stdout)
+            && let Some(slug) = extract_remote_owner_repo(&url)
+        {
             return slug.eq_ignore_ascii_case(&expected);
         }
     }
@@ -376,6 +410,9 @@ impl Drop for TempDirCleanup {
 
 impl EphemeralTreeGuard {
     /// Extracts a clean tree for `head_sha` into a temporary directory without modifying working copies.
+    ///
+    /// For authenticated HTTP/HTTPS fetches, prefer [`Self::prepare_with_origin`] so credentials
+    /// are strictly bound to their issuing origin.
     pub async fn prepare(
         repo_name: &str,
         head_sha: &str,
@@ -759,6 +796,33 @@ mod tests {
         assert!(cwd_matches_repo(&team_a_app, "team-a/app", "app"));
         assert!(!cwd_matches_repo(&team_a_app, "team-b/app", "app"));
         assert!(cwd_matches_repo(&team_a_app, "app", "app"));
+
+        // Non-colocated `.jj`-only checkout outside an `owner/app` layout resolves via `jj git remote list`.
+        let jj_app = base.join("work/app");
+        std::fs::create_dir_all(&jj_app).unwrap();
+        let jj_init = std::process::Command::new("jj")
+            .current_dir(&jj_app)
+            .args(["--no-pager", "git", "init", "--no-colocate"])
+            .output();
+        if let Ok(out) = jj_init
+            && out.status.success()
+        {
+            let add = std::process::Command::new("jj")
+                .current_dir(&jj_app)
+                .args([
+                    "--no-pager",
+                    "git",
+                    "remote",
+                    "add",
+                    "origin",
+                    "https://github.com/team-b/app.git",
+                ])
+                .output()
+                .unwrap();
+            assert!(add.status.success());
+            assert!(cwd_matches_repo(&jj_app, "team-b/app", "app"));
+            assert!(!cwd_matches_repo(&jj_app, "team-a/app", "app"));
+        }
     }
 
     #[cfg(unix)]
