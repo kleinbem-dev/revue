@@ -2,7 +2,7 @@
   "id": "eval-07-svelte-hover-contrast",
   "name": "Mismatched Accent-Soft Hover Contrast Token",
   "description": "Hover rule sets background to --color-accent-soft while leaving foreground as --color-accent instead of --color-accent-soft-fg",
-  "diff": "diff --git a/web/src/routes/+error.svelte b/web/src/routes/+error.svelte\n--- a/web/src/routes/+error.svelte\n+++ b/web/src/routes/+error.svelte\n@@ -65,6 +65,9 @@\n \ta {\n \t\tcolor: var(--color-accent);\n \t\tborder: 1px solid var(--color-accent);\n \t}\n+\ta:hover {\n+\t\tbackground: var(--color-accent-soft);\n+\t}\n",
+  "diff": "diff --git a/web/src/routes/+error.svelte b/web/src/routes/+error.svelte\n--- a/web/src/routes/+error.svelte\n+++ b/web/src/routes/+error.svelte\n@@ -65,4 +65,7 @@\n \ta {\n \t\tcolor: var(--color-accent);\n \t\tborder: 1px solid var(--color-accent);\n \t}\n+\ta:hover {\n+\t\tbackground: var(--color-accent-soft);\n+\t}\n",
   "expected_type": "true_positive",
   "expected_category": "ui",
   "expected_min_severity": "warning",
