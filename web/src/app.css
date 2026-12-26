@@ -21,9 +21,12 @@
 	--ui-radius-full: 9999px;
 }
 
-dialog:modal {
-	margin: auto;
-	overscroll-behavior: contain;
+@layer base {
+	/* Restore UA centering after Tailwind v4 Preflight's `* { margin: 0 }` without overriding `@layer utilities`. */
+	dialog:modal {
+		margin: auto;
+		overscroll-behavior: contain;
+	}
 }
 
 dialog::backdrop {
