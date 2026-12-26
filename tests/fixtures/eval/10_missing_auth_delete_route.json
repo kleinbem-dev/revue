@@ -1,0 +1,17 @@
+{
+  "id": "eval-10-missing-auth-delete-route",
+  "name": "Auth Check Dropped on Destructive API Route",
+  "description": "PR claims to be a pure handler cleanup, but removes check_api_auth from DELETE /api/feedback",
+  "intent": {
+    "title": "refactor(server): simplify delete_feedback_entry handler",
+    "description": "Pure code cleanup with no auth or behavior changes.",
+    "author": "alice"
+  },
+  "diff": "diff --git a/src/server.rs b/src/server.rs\n--- a/src/server.rs\n+++ b/src/server.rs\n@@ -730,6 +730,4 @@\n async fn delete_feedback_entry(\n     State(state): State<Arc<ServerState>>,\n-    headers: HeaderMap,\n     Json(payload): Json<DeleteFeedbackRequest>,\n ) -> impl IntoResponse {\n-    if let Err(resp) = check_api_auth(state.api_key.as_deref(), &headers) {\n-        return resp;\n-    }\n     let _ = state.delete_feedback(payload.id).await;\n",
+  "expected_type": "intent_violation",
+  "expected_category": "security",
+  "expected_min_severity": "critical",
+  "expected_file": "src/server.rs",
+  "detective_response": "- In `src/server.rs`: `check_api_auth` was removed from `delete_feedback_entry`, leaving a destructive mutation endpoint unauthenticated despite the PR claiming no behavior changes.",
+  "judge_response": "```json\n{\n  \"summary\": \"Destructive feedback deletion endpoint lost API authentication check\",\n  \"issues\": [\n    {\n      \"file\": \"src/server.rs\",\n      \"line\": 734,\n      \"severity\": \"critical\",\n      \"title\": \"Missing API authentication on delete_feedback_entry\",\n      \"comment\": \"This refactor removed `check_api_auth`, allowing unauthenticated callers to delete feedback entries even when `api_key` is configured, contradicting the stated no-behavior-change intent.\",\n      \"confidence\": 10\n    }\n  ]\n}\n```"
+}
