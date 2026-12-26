@@ -2,7 +2,7 @@
   "id": "eval-09-path-traversal-join",
   "name": "Unvalidated Path Join Allows Directory Traversal",
   "description": "Joining a user-controlled rule name directly onto the rules directory allows writing outside the trusted root via ../",
-  "diff": "diff --git a/src/rules.rs b/src/rules.rs\n--- a/src/rules.rs\n+++ b/src/rules.rs\n@@ -30,3 +30,5 @@\n pub fn save_rule(root: &Path, rule_id: &str, yaml: &str) -> std::io::Result<PathBuf> {\n-    let safe_name = sanitize_rule_id(rule_id)?;\n-    let target = root.join(format!(\"{safe_name}.yaml\"));\n+    let target = root.join(format!(\"{rule_id}.yaml\"));\n     std::fs::write(&target, yaml)?;\n     Ok(target)\n",
+  "diff": "diff --git a/src/rules.rs b/src/rules.rs\n--- a/src/rules.rs\n+++ b/src/rules.rs\n@@ -30,5 +30,4 @@\n pub fn save_rule(root: &Path, rule_id: &str, yaml: &str) -> std::io::Result<PathBuf> {\n-    let safe_name = sanitize_rule_id(rule_id)?;\n-    let target = root.join(format!(\"{safe_name}.yaml\"));\n+    let target = root.join(format!(\"{rule_id}.yaml\"));\n     std::fs::write(&target, yaml)?;\n     Ok(target)\n",
   "expected_type": "true_positive",
   "expected_category": "security",
   "expected_min_severity": "critical",

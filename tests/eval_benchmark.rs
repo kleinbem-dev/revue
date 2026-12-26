@@ -425,7 +425,7 @@ async fn test_eval_confidence_and_severity_gates_drop_noise() {
         id: "synthetic-noise-gate".to_string(),
         name: "Noise gate test".to_string(),
         description: "Ensures confidence < 8 and severity below min_severity are filtered".to_string(),
-        diff: "diff --git a/src/lib.rs b/src/lib.rs\n--- a/src/lib.rs\n+++ b/src/lib.rs\n@@ -1,2 +1,4 @@\n+pub fn run(x: i32) -> i32 {\n+    x + 1\n+}\n".to_string(),
+        diff: "diff --git a/src/lib.rs b/src/lib.rs\n--- a/src/lib.rs\n+++ b/src/lib.rs\n@@ -1,0 +1,3 @@\n+pub fn run(x: i32) -> i32 {\n+    x + 1\n+}\n".to_string(),
         expected_type: "true_positive".to_string(),
         expected_file: "src/lib.rs".to_string(),
         expected_min_severity: Some("warning".to_string()),

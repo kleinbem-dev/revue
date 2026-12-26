@@ -2,7 +2,7 @@
   "id": "eval-06-non-constant-time-hmac",
   "name": "Non-Constant-Time Webhook Signature Comparison",
   "description": "Comparing computed HMAC-SHA256 hex digest with == leaks signature bytes via timing side-channel",
-  "diff": "diff --git a/src/webhook.rs b/src/webhook.rs\n--- a/src/webhook.rs\n+++ b/src/webhook.rs\n@@ -18,4 +18,5 @@\n     let mut mac = HmacSha256::new_from_slice(secret.as_bytes()).ok()?;\n     mac.update(body);\n     let expected = hex::encode(mac.finalize().into_bytes());\n-    bool::from(expected.as_bytes().ct_eq(provided.as_bytes()))\n+    expected == provided\n",
+  "diff": "diff --git a/src/webhook.rs b/src/webhook.rs\n--- a/src/webhook.rs\n+++ b/src/webhook.rs\n@@ -18,4 +18,4 @@\n     let mut mac = HmacSha256::new_from_slice(secret.as_bytes()).ok()?;\n     mac.update(body);\n     let expected = hex::encode(mac.finalize().into_bytes());\n-    bool::from(expected.as_bytes().ct_eq(provided.as_bytes()))\n+    expected == provided\n",
   "expected_type": "true_positive",
   "expected_category": "security",
   "expected_min_severity": "critical",
