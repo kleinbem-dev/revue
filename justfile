@@ -1,6 +1,25 @@
 default:
     @just --list
 
+# Run all local checks matching CI (nix lint, rust fmt/clippy/test, web test/check)
+check: check-nix check-rust check-web
+
+# Check Nix formatting, static analysis, and dead code
+check-nix:
+    nixfmt --check flake.nix nix/package.nix nix/module.nix
+    statix check .
+    deadnix --fail flake.nix nix
+
+# Check Rust formatting, clippy (warnings denied), and unit/integration tests
+check-rust:
+    cargo fmt --check
+    cargo clippy --all-targets -- -D warnings
+    cargo test --all-targets
+
+# Check web dashboard unit tests and Svelte/TypeScript diagnostics
+check-web:
+    cd web && npm test && npm run check
+
 # Run all unit tests and offline replay benchmarks
 test:
     cargo test --all-targets
