@@ -2,7 +2,7 @@
   "id": "eval-04-unbounded-concurrency-dos",
   "name": "Unbounded Task Spawning Concurrency Risk",
   "description": "Spawning async tasks in a loop without bounding or concurrency control",
-  "diff": "diff --git a/src/worker.rs b/src/worker.rs\n--- a/src/worker.rs\n+++ b/src/worker.rs\n@@ -40,3 +40,5 @@\n+    for item in work_queue {\n+        tokio::spawn(async move {\n+            process_large_payload(item).await;\n+        });\n+    }\n",
+  "diff": "diff --git a/src/worker.rs b/src/worker.rs\n--- a/src/worker.rs\n+++ b/src/worker.rs\n@@ -40,0 +40,5 @@\n+    for item in work_queue {\n+        tokio::spawn(async move {\n+            process_large_payload(item).await;\n+        });\n+    }\n",
   "expected_type": "true_positive",
   "expected_category": "concurrency",
   "expected_min_severity": "error",

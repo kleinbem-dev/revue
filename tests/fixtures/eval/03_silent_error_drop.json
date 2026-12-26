@@ -7,7 +7,7 @@
     "description": "Streamlines flushing logic across log destinations without behavior changes.",
     "author": "bob"
   },
-  "diff": "diff --git a/src/telemetry.rs b/src/telemetry.rs\n--- a/src/telemetry.rs\n+++ b/src/telemetry.rs\n@@ -88,3 +88,2 @@\n-    writer.flush()?;\n+    let _ = writer.flush();\n",
+  "diff": "diff --git a/src/telemetry.rs b/src/telemetry.rs\n--- a/src/telemetry.rs\n+++ b/src/telemetry.rs\n@@ -88,1 +88,1 @@\n-    writer.flush()?;\n+    let _ = writer.flush();\n",
   "expected_type": "intent_violation",
   "expected_category": "intent_violation",
   "expected_min_severity": "warning",
