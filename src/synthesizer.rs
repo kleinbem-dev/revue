@@ -49,10 +49,20 @@ pub struct RuleSynthesizeResponse {
     pub error: Option<String>,
 }
 
-/// Detects the Semgrep-compatible language identifier from a file path extension.
+/// Detects the Semgrep-compatible language identifier from a file path or filename.
 pub fn detect_language_from_path(path: &str) -> &'static str {
-    let lower = path.to_lowercase();
-    let ext = lower.rsplit('.').next().unwrap_or("");
+    let file_name = Path::new(path)
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or(path)
+        .to_ascii_lowercase();
+    if file_name == "dockerfile" || file_name.starts_with("dockerfile.") {
+        return "dockerfile";
+    }
+    let ext = Path::new(&file_name)
+        .extension()
+        .and_then(|e| e.to_str())
+        .unwrap_or("");
     match ext {
         "rs" => "rust",
         "py" => "python",
@@ -174,6 +184,26 @@ pub fn extract_yaml_block(raw_llm_response: &str) -> Result<(String, String)> {
         return Err(anyhow!("Rule entry must contain a 'message' string"));
     }
 
+    if let Some(val) = first_rule.get("pattern")
+        && !val.as_str().is_some_and(|s| !s.trim().is_empty())
+    {
+        return Err(anyhow!("Rule entry 'pattern' must be a non-empty string"));
+    }
+    if let Some(val) = first_rule.get("pattern-regex")
+        && !val.as_str().is_some_and(|s| !s.is_empty())
+    {
+        return Err(anyhow!(
+            "Rule entry 'pattern-regex' must be a non-empty string"
+        ));
+    }
+    for key in ["patterns", "pattern-either"] {
+        if let Some(val) = first_rule.get(key)
+            && !val.as_array().is_some_and(|a| !a.is_empty())
+        {
+            return Err(anyhow!("Rule entry '{key}' must be a non-empty list"));
+        }
+    }
+
     let has_pattern = ["pattern", "patterns", "pattern-either", "pattern-regex"]
         .iter()
         .any(|k| first_rule.get(*k).is_some());
@@ -245,69 +275,142 @@ pub use crate::tree::resolve_repo_root;
 
 static FILE_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
+const LEARNED_RULES_LOCK_TIMEOUT: Duration = Duration::from_secs(5);
+
+/// Acquires an exclusive advisory lock on `lock_file` with bounded retries so a stalled holder
+/// cannot block saves indefinitely.
+fn acquire_file_lock_bounded(lock_file: &std::fs::File, timeout: Duration) -> Result<()> {
+    let deadline = std::time::Instant::now() + timeout;
+    let mut backoff = Duration::from_millis(10);
+    loop {
+        match lock_file.try_lock() {
+            Ok(()) => return Ok(()),
+            Err(std::fs::TryLockError::WouldBlock) => {
+                let now = std::time::Instant::now();
+                if now >= deadline {
+                    return Err(anyhow!(
+                        "Timed out after {}ms waiting for learned-rules lock",
+                        timeout.as_millis()
+                    ));
+                }
+                std::thread::sleep(backoff.min(deadline - now));
+                backoff = (backoff * 2).min(Duration::from_millis(100));
+            }
+            Err(std::fs::TryLockError::Error(err)) => {
+                return Err(err)
+                    .context("Failed to acquire inter-process lock for learned-rules.yaml");
+            }
+        }
+    }
+}
+
 /// Atomically appends or merges a newly synthesized Semgrep rule into `.semgrep/learned-rules.yaml`.
+/// Serializes updates both in-process and across processes using a bounded advisory file lock.
 pub async fn append_learned_rule_to_repo(
     repo_root: &Path,
     new_yaml_str: &str,
 ) -> Result<(PathBuf, String)> {
+    append_learned_rule_to_repo_with_timeout(repo_root, new_yaml_str, LEARNED_RULES_LOCK_TIMEOUT)
+        .await
+}
+
+async fn append_learned_rule_to_repo_with_timeout(
+    repo_root: &Path,
+    new_yaml_str: &str,
+    lock_timeout: Duration,
+) -> Result<(PathBuf, String)> {
     let _guard = FILE_LOCK.lock().await;
 
-    let semgrep_dir = repo_root.join(".semgrep");
-    if !semgrep_dir.exists() {
-        tokio::fs::create_dir_all(&semgrep_dir)
-            .await
-            .context("Failed to create .semgrep directory in repo")?;
-    }
+    let repo_root = repo_root.to_path_buf();
+    let new_yaml_str = new_yaml_str.to_string();
 
-    let rules_file = semgrep_dir.join("learned-rules.yaml");
-
-    let parsed_new: SemgrepRuleFile = serde_saphyr::from_str(new_yaml_str)
-        .context("Failed to parse newly synthesized rule YAML")?;
-
-    let merged = if rules_file.exists() {
-        let existing_content = tokio::fs::read_to_string(&rules_file)
-            .await
-            .context("Failed to read existing learned-rules.yaml")?;
-
-        let mut existing: SemgrepRuleFile = serde_saphyr::from_str(&existing_content)
-            .context("Failed to parse existing learned-rules.yaml")?;
-
-        for rule in parsed_new.rules {
-            let id = rule.get("id").and_then(|i| i.as_str());
-            if let Some(id) = id
-                && let Some(slot) = existing
-                    .rules
-                    .iter_mut()
-                    .find(|r| r.get("id").and_then(|i| i.as_str()) == Some(id))
-            {
-                *slot = rule;
-            } else {
-                existing.rules.push(rule);
-            }
+    tokio::task::spawn_blocking(move || -> Result<(PathBuf, String)> {
+        let semgrep_dir = repo_root.join(".semgrep");
+        if !semgrep_dir.exists() {
+            std::fs::create_dir_all(&semgrep_dir)
+                .context("Failed to create .semgrep directory in repo")?;
         }
-        existing
-    } else {
-        parsed_new
-    };
 
-    let serialized = serde_saphyr::to_string(&merged)?;
-    let file_header = "# Auto-generated Semgrep rules synthesized by Revue AI-Learns-Once engine\n";
-    let final_content = format!("{}{}", file_header, serialized);
+        let lock_path = semgrep_dir.join(".learned-rules.lock");
+        let mut lock_opts = std::fs::OpenOptions::new();
+        lock_opts
+            .create(true)
+            .read(true)
+            .write(true)
+            .truncate(false);
+        #[cfg(target_os = "linux")]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            lock_opts.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
+        }
+        let lock_file = lock_opts
+            .open(&lock_path)
+            .context("Failed to open learned-rules lock file")?;
+        if !lock_file
+            .metadata()
+            .context("Failed to stat learned-rules lock file")?
+            .is_file()
+        {
+            return Err(anyhow!(
+                "Refusing to lock non-regular file {}",
+                lock_path.display()
+            ));
+        }
+        acquire_file_lock_bounded(&lock_file, lock_timeout)?;
 
-    // Write to a temporary file on the same filesystem, then atomically replace destination
-    let seq = VALIDATE_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-    let tmp_file = semgrep_dir.join(format!(".learned-rules-{}-{}.tmp", std::process::id(), seq));
-    tokio::fs::write(&tmp_file, &final_content)
-        .await
-        .context("Failed to write temporary learned-rules file")?;
+        let rules_file = semgrep_dir.join("learned-rules.yaml");
 
-    tokio::fs::rename(&tmp_file, &rules_file)
-        .await
-        .context("Failed to atomically replace learned-rules.yaml")?;
+        let parsed_new: SemgrepRuleFile = serde_saphyr::from_str(&new_yaml_str)
+            .context("Failed to parse newly synthesized rule YAML")?;
 
-    info!("Persisted learned Semgrep rule to {}", rules_file.display());
+        let merged = if rules_file.exists() {
+            let existing_content = std::fs::read_to_string(&rules_file)
+                .context("Failed to read existing learned-rules.yaml")?;
 
-    Ok((rules_file, final_content))
+            let mut existing: SemgrepRuleFile = serde_saphyr::from_str(&existing_content)
+                .context("Failed to parse existing learned-rules.yaml")?;
+
+            for rule in parsed_new.rules {
+                let id = rule.get("id").and_then(|i| i.as_str());
+                if let Some(id) = id
+                    && let Some(slot) = existing
+                        .rules
+                        .iter_mut()
+                        .find(|r| r.get("id").and_then(|i| i.as_str()) == Some(id))
+                {
+                    *slot = rule;
+                } else {
+                    existing.rules.push(rule);
+                }
+            }
+            existing
+        } else {
+            parsed_new
+        };
+
+        let serialized = serde_saphyr::to_string(&merged)?;
+        let file_header =
+            "# Auto-generated Semgrep rules synthesized by Revue AI-Learns-Once engine\n";
+        let final_content = format!("{}{}", file_header, serialized);
+
+        // Write to a temporary file on the same filesystem, then atomically replace destination
+        let seq = VALIDATE_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let tmp_file =
+            semgrep_dir.join(format!(".learned-rules-{}-{}.tmp", std::process::id(), seq));
+        std::fs::write(&tmp_file, &final_content)
+            .context("Failed to write temporary learned-rules file")?;
+
+        if let Err(err) = std::fs::rename(&tmp_file, &rules_file) {
+            let _ = std::fs::remove_file(&tmp_file);
+            return Err(err).context("Failed to atomically replace learned-rules.yaml");
+        }
+
+        info!("Persisted learned Semgrep rule to {}", rules_file.display());
+
+        Ok((rules_file, final_content))
+    })
+    .await
+    .context("Learned-rule persistence task panicked")?
 }
 
 /// Synthesizes, validates, and optionally persists a Semgrep AST rule for a given review finding.
@@ -318,9 +421,10 @@ pub async fn synthesize_rule(
     let prompt =
         build_synthesizer_prompt(&req.file, &req.title, &req.comment, req.snippet.as_deref());
 
+    let scrubbed_title = crate::scrubber::scrub_text(&req.title);
     info!(
         "Synthesizing Semgrep rule for '{}' in '{}'",
-        req.title, req.file
+        scrubbed_title, req.file
     );
 
     let (raw_response, provider_name) = match chain.complete_with_fallback(&prompt).await {
@@ -415,6 +519,16 @@ mod tests {
         assert_eq!(detect_language_from_path("flake.nix"), "generic");
         assert_eq!(detect_language_from_path("tools/check.sh"), "bash");
         assert_eq!(detect_language_from_path("infra/main.tf"), "terraform");
+        assert_eq!(detect_language_from_path("Dockerfile"), "dockerfile");
+        assert_eq!(
+            detect_language_from_path("containers/Dockerfile"),
+            "dockerfile"
+        );
+        assert_eq!(
+            detect_language_from_path("docker/Dockerfile.prod"),
+            "dockerfile"
+        );
+        assert_eq!(detect_language_from_path("src/rs"), "generic");
     }
 
     #[test]
@@ -441,6 +555,87 @@ Hope this helps!
     fn test_extract_yaml_invalid() {
         let invalid = "There are no rules here, just text.";
         assert!(extract_yaml_block(invalid).is_err());
+
+        let non_string_pattern = r#"rules:
+  - id: learned-generic-bad
+    languages: [generic]
+    severity: ERROR
+    message: "Bad"
+    pattern: 123
+"#;
+        assert!(extract_yaml_block(non_string_pattern).is_err());
+
+        let tagged_number_pattern = r#"rules:
+  - id: learned-generic-tagged
+    languages: [generic]
+    severity: ERROR
+    message: "Bad"
+    pattern: !str 123
+"#;
+        assert!(extract_yaml_block(tagged_number_pattern).is_err());
+
+        let invalid_patterns_list = r#"rules:
+  - id: learned-generic-bad-list
+    languages: [generic]
+    severity: ERROR
+    message: "Bad"
+    patterns: "not-a-list"
+"#;
+        assert!(extract_yaml_block(invalid_patterns_list).is_err());
+
+        // Whitespace-only pattern-regex values such as tab or single space are valid regexes.
+        let tab_regex = r#"rules:
+  - id: learned-generic-no-tabs
+    languages: [generic]
+    severity: WARNING
+    message: "Avoid literal tabs"
+    pattern-regex: "\t"
+"#;
+        assert!(extract_yaml_block(tab_regex).is_ok());
+
+        let space_regex = r#"rules:
+  - id: learned-generic-space
+    languages: [generic]
+    severity: WARNING
+    message: "Matches space"
+    pattern-regex: " "
+"#;
+        assert!(extract_yaml_block(space_regex).is_ok());
+    }
+
+    #[tokio::test]
+    async fn test_append_learned_rule_times_out_when_lock_is_held() {
+        let tmp =
+            std::env::temp_dir().join(format!("test-repo-lock-timeout-{}", std::process::id()));
+        let semgrep_dir = tmp.join(".semgrep");
+        std::fs::create_dir_all(&semgrep_dir).unwrap();
+        let lock_path = semgrep_dir.join(".learned-rules.lock");
+        let competing = std::fs::OpenOptions::new()
+            .create(true)
+            .read(true)
+            .write(true)
+            .truncate(false)
+            .open(&lock_path)
+            .unwrap();
+        competing.lock().unwrap();
+
+        let yaml = r#"rules:
+  - id: learned-generic-contended
+    languages: [generic]
+    severity: ERROR
+    message: "Contended"
+    pattern: "secret = ..."
+"#;
+        let err = append_learned_rule_to_repo_with_timeout(&tmp, yaml, Duration::from_millis(60))
+            .await
+            .expect_err("contended lock should fail after bounded timeout");
+        assert!(
+            format!("{err:#}").contains("Timed out"),
+            "unexpected error: {err:#}"
+        );
+
+        drop(competing);
+        let _ = std::fs::remove_dir_all(&tmp);
     }
 
     #[tokio::test]

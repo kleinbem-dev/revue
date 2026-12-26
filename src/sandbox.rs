@@ -99,8 +99,36 @@ fn claude_login_paths() -> Vec<PathBuf> {
     paths
 }
 
+fn gemini_login_paths_for(home: Option<&Path>, xdg_config_home: Option<&Path>) -> Vec<PathBuf> {
+    let mut paths = Vec::new();
+    if let Some(h) = home {
+        paths.push(h.join(".gemini"));
+        // Only hide static ~/.config/{gemini,google}/api_key files when present (or their
+        // parent subdir exists) so Landlock does not split ~/.config when unused.
+        for rel in [".config/gemini/api_key", ".config/google/api_key"] {
+            let candidate = h.join(rel);
+            if candidate.exists() || candidate.parent().is_some_and(Path::exists) {
+                paths.push(candidate);
+            }
+        }
+    }
+    if let Some(xdg) = xdg_config_home.filter(|p| p.is_absolute()) {
+        for rel in ["gemini/api_key", "google/api_key"] {
+            let candidate = xdg.join(rel);
+            if candidate.exists() || candidate.parent().is_some_and(Path::exists) {
+                paths.push(candidate);
+            }
+        }
+    }
+    paths
+}
+
 fn gemini_login_paths() -> Vec<PathBuf> {
-    home().map(|h| vec![h.join(".gemini")]).unwrap_or_default()
+    let h = home();
+    let xdg = std::env::var_os("XDG_CONFIG_HOME")
+        .filter(|v| !v.is_empty())
+        .map(PathBuf::from);
+    gemini_login_paths_for(h.as_deref(), xdg.as_deref())
 }
 
 static DATABASE_URL: std::sync::OnceLock<String> = std::sync::OnceLock::new();
@@ -408,6 +436,30 @@ mod tests {
         assert!(
             semgrep.contains(&"CLAUDE_CODE_OAUTH_TOKEN") && semgrep.contains(&"GEMINI_API_KEY")
         );
+
+        // Controlled HOME/XDG test: works even when host HOME is unset.
+        assert!(gemini_login_paths_for(None, None).is_empty());
+
+        let dir = crate::providers::cli::EmptyDir::new("revue-gemini-paths").unwrap();
+        let fake_home = dir.path().join("home");
+        let fake_xdg = dir.path().join("xdg");
+        std::fs::create_dir_all(&fake_home).unwrap();
+        // When ~/.config/gemini does not exist, only ~/.gemini is hidden (no unnecessary ~/.config split).
+        let minimal = gemini_login_paths_for(Some(&fake_home), Some(&fake_xdg));
+        assert_eq!(minimal, vec![fake_home.join(".gemini")]);
+
+        std::fs::create_dir_all(fake_home.join(".config/gemini")).unwrap();
+        std::fs::write(fake_home.join(".config/gemini/api_key"), "k").unwrap();
+        std::fs::create_dir_all(fake_home.join(".config/google")).unwrap();
+        std::fs::write(fake_home.join(".config/google/api_key"), "k").unwrap();
+        std::fs::create_dir_all(fake_xdg.join("gemini")).unwrap();
+        std::fs::write(fake_xdg.join("gemini/api_key"), "k").unwrap();
+
+        let paths = gemini_login_paths_for(Some(&fake_home), Some(&fake_xdg));
+        assert!(paths.contains(&fake_home.join(".gemini")));
+        assert!(paths.contains(&fake_home.join(".config/gemini/api_key")));
+        assert!(paths.contains(&fake_home.join(".config/google/api_key")));
+        assert!(paths.contains(&fake_xdg.join("gemini/api_key")));
     }
 
     /// Runs `sh -c script` under Landlock hiding `hidden`; `None` if the kernel lacks it.

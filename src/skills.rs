@@ -98,10 +98,16 @@ pub fn load_skill_from_dir(dir: &Path) -> Option<LoadedSkill> {
     })
 }
 
-/// Parse YAML frontmatter (between `---` markers)
+#[derive(Deserialize, Default)]
+struct SkillFrontmatter {
+    name: Option<String>,
+    description: Option<String>,
+}
+
+/// Parse YAML frontmatter (between unindented `---` markers)
 fn parse_frontmatter(content: &str, fallback_name: &str) -> (String, String, String) {
     let mut lines = content.lines();
-    if lines.next() != Some("---") {
+    if lines.next().map(str::trim_end) != Some("---") {
         return (
             fallback_name.to_string(),
             String::new(),
@@ -109,26 +115,41 @@ fn parse_frontmatter(content: &str, fallback_name: &str) -> (String, String, Str
         );
     }
 
-    let mut name = fallback_name.to_string();
-    let mut description = String::new();
-    let mut in_frontmatter = true;
+    let mut fm_lines = Vec::new();
     let mut body_lines = Vec::new();
+    let mut found_closing = false;
 
     for line in lines {
-        if in_frontmatter {
-            if line == "---" {
-                in_frontmatter = false;
-                continue;
-            }
-            if let Some(val) = line.strip_prefix("name:") {
-                name = val.trim().to_string();
-            } else if let Some(val) = line.strip_prefix("description:") {
-                description = val.trim().to_string();
+        if !found_closing {
+            if line.trim_end() == "---" {
+                found_closing = true;
+            } else {
+                fm_lines.push(line);
             }
         } else {
             body_lines.push(line);
         }
     }
+
+    if !found_closing {
+        return (
+            fallback_name.to_string(),
+            String::new(),
+            content.to_string(),
+        );
+    }
+
+    let fm_yaml = fm_lines.join("\n");
+    let parsed: SkillFrontmatter = serde_saphyr::from_str(&fm_yaml).unwrap_or_default();
+    let name = parsed
+        .name
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| fallback_name.to_string());
+    let description = parsed
+        .description
+        .map(|s| s.trim().to_string())
+        .unwrap_or_default();
 
     (name, description, body_lines.join("\n"))
 }
@@ -398,5 +419,27 @@ mod tests {
         assert_eq!(listed[0].triggers, vec!["**/*.nix".to_string()]);
         assert!(listed[1].triggers.is_empty());
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn frontmatter_parses_yaml_quoted_names_and_folded_descriptions() {
+        let md = "---\nname: \"svelte-code-writer\"\ndescription: >-\n  CLI tools for Svelte 5\n  documentation lookup.\n---\n# Body\nKeep runes clean.\n";
+        let (name, desc, body) = parse_frontmatter(md, "fallback-dir");
+        assert_eq!(name, "svelte-code-writer");
+        assert_eq!(desc, "CLI tools for Svelte 5 documentation lookup.");
+        assert_eq!(body, "# Body\nKeep runes clean.");
+
+        let missing_name = "---\ndescription: |\n  Line one\n  Line two\n---\nInstructions here";
+        let (fallback, literal_desc, body2) = parse_frontmatter(missing_name, "my-skill");
+        assert_eq!(fallback, "my-skill");
+        assert_eq!(literal_desc, "Line one\nLine two");
+        assert_eq!(body2, "Instructions here");
+
+        let indented_dashes =
+            "---\nname: Guide\ndescription: |\n  Before\n  ---\n  After\n---\nBody\n";
+        let (guide_name, guide_desc, guide_body) = parse_frontmatter(indented_dashes, "fallback");
+        assert_eq!(guide_name, "Guide");
+        assert_eq!(guide_desc, "Before\n---\nAfter");
+        assert_eq!(guide_body, "Body");
     }
 }

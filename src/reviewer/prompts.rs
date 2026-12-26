@@ -2,7 +2,7 @@
 
 use crate::config::RevueConfig;
 use crate::db::FindingFeedback;
-use crate::diff::ParsedDiff;
+use crate::diff::{GeneratedFiles, ParsedDiff};
 use crate::forges::{DiscussionComment, PrMetadata};
 use crate::reviewer::ReviewIssue;
 use std::path::Path;
@@ -28,8 +28,12 @@ pub struct JudgePromptContext<'a> {
     pub repo_guidelines: Option<&'a str>,
 }
 
-fn format_diff_and_context(diff: &ParsedDiff, max_tokens: usize) -> String {
-    let (formatted, stats) = diff.format_with_budget(max_tokens);
+fn format_diff_and_context(
+    diff: &ParsedDiff,
+    max_tokens: usize,
+    generated_files: GeneratedFiles,
+) -> String {
+    let (formatted, stats) = diff.format_with_budget_options(max_tokens, generated_files);
     if stats.omitted_budget_files > 0
         || stats.omitted_generated_files > 0
         || stats.omitted_ignored_files > 0
@@ -226,10 +230,15 @@ fn build_prompt_sections(
         rules_text.push_str("(No custom repository rules configured)\n");
     }
     let budget = config.review.max_diff_tokens.max(10);
+    let generated_files = if config.review.ignore.is_empty() {
+        GeneratedFiles::Include
+    } else {
+        GeneratedFiles::Omit
+    };
     PromptSections {
         rules_text,
         skills_text: get_skills_block(diff, config),
-        code_content: format_diff_and_context(diff, budget),
+        code_content: format_diff_and_context(diff, budget, generated_files),
         intent_text: format_intent(intent),
     }
 }
@@ -785,5 +794,23 @@ mod tests {
         assert!(prompt.contains("[... truncated]"));
         assert!(prompt.contains("more comments omitted]"));
         assert!(prompt.matches("@bob").count() <= MAX_COMMENTS_CHARS / MAX_COMMENT_CHARS);
+    }
+
+    #[test]
+    fn test_empty_ignore_list_includes_lockfile_hunks_in_prompt() {
+        let mut diff = ParsedDiff::parse(
+            "--- a/Cargo.lock\n+++ b/Cargo.lock\n@@ -1 +1 @@\n-version = 3\n+version = 4\n",
+        )
+        .unwrap();
+        let mut config = RevueConfig::default();
+        config.review.ignore.clear();
+        diff.apply_filters(&config.review.ignore);
+
+        let prompt = generate_pass1_detective_prompt(&diff, &config, &[], None, None);
+        assert!(
+            prompt.contains("=== MODIFIED FILE: Cargo.lock ==="),
+            "empty review.ignore should include lockfile hunks: {prompt}"
+        );
+        assert!(prompt.contains("+version = 4"));
     }
 }

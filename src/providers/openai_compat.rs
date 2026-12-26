@@ -97,10 +97,11 @@ impl OpenAiCompatProvider {
 
     pub fn ollama(endpoint: String, model: String) -> Self {
         // Ollama exposes OpenAI compatibility under /v1
-        let ep = if endpoint.ends_with("/v1") {
-            endpoint
+        let trimmed = endpoint.trim_end_matches('/');
+        let ep = if trimmed.ends_with("/v1") || trimmed.ends_with("/v1/chat/completions") {
+            trimmed.to_string()
         } else {
-            format!("{}/v1", endpoint.trim_end_matches('/'))
+            format!("{trimmed}/v1")
         };
         Self::new("Local Ollama (Offline / GPU)".to_string(), ep, model, None)
     }
@@ -238,6 +239,27 @@ mod tests {
         assert_eq!(
             OpenAiCompatProvider::derive_unload_url("http://127.0.0.1:9337/"),
             "http://127.0.0.1:9337/v1/unload"
+        );
+    }
+
+    #[test]
+    fn ollama_endpoint_trims_trailing_slashes_before_v1_check() {
+        assert_eq!(
+            OpenAiCompatProvider::ollama("http://127.0.0.1:11434".into(), "m".into()).endpoint(),
+            "http://127.0.0.1:11434/v1"
+        );
+        assert_eq!(
+            OpenAiCompatProvider::ollama("http://127.0.0.1:11434/".into(), "m".into()).endpoint(),
+            "http://127.0.0.1:11434/v1"
+        );
+        assert_eq!(
+            OpenAiCompatProvider::ollama("http://127.0.0.1:11434/v1".into(), "m".into()).endpoint(),
+            "http://127.0.0.1:11434/v1"
+        );
+        assert_eq!(
+            OpenAiCompatProvider::ollama("http://127.0.0.1:11434/v1/".into(), "m".into())
+                .endpoint(),
+            "http://127.0.0.1:11434/v1"
         );
     }
 

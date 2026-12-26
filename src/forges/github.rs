@@ -341,6 +341,10 @@ impl Forge for GitHubClient {
         }
     }
 
+    fn git_auth_origin(&self) -> Option<String> {
+        Some("https://github.com".to_string())
+    }
+
     async fn post_review(
         &self,
         repo: &str,

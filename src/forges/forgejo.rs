@@ -38,6 +38,16 @@ impl ForgejoClient {
         let raw_token = token
             .map(|t| t.trim().to_string())
             .filter(|t| !t.is_empty());
+        if raw_token.is_some()
+            && reqwest::Url::parse(&clean_url)
+                .map_err(|e| anyhow!("Invalid Forgejo/Gitea base URL '{}': {}", clean_url, e))?
+                .scheme()
+                != "https"
+        {
+            return Err(anyhow!(
+                "Forgejo/Gitea token requires an https:// base URL; refusing to send it over plain HTTP"
+            ));
+        }
         let auth = raw_token.as_ref().map(|t| format!("token {t}"));
         Ok(Self {
             base_url: clean_url,
@@ -105,27 +115,141 @@ impl Forge for ForgejoClient {
     }
 
     async fn fetch_pr_comments(&self, repo: &str, pr_index: u64) -> Result<Vec<DiscussionComment>> {
+        // Cap total time spent on optional discussion retrieval so a slow forge or
+        // heavily reviewed PR cannot starve shared daemon review permits.
+        const TOTAL_COMMENTS_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(15);
+        const PAGE_LIMIT: usize = 50;
+        const MAX_REVIEW_PAGES: usize = 20;
+        const MAX_REVIEWS_TO_FETCH: usize = 30;
+
+        let deadline = tokio::time::Instant::now() + TOTAL_COMMENTS_TIMEOUT;
         let mut comments = Vec::new();
-        for (endpoint, include_loc) in [("pulls", true), ("issues", false)] {
-            let url = format!(
-                "{}/api/v1/repos/{}/{}/{}/comments?limit=100",
-                self.base_url, repo, endpoint, pr_index
+
+        // 1. General issue / PR conversation comments
+        let issues_url = format!(
+            "{}/api/v1/repos/{}/issues/{}/comments?limit=100",
+            self.base_url, repo, pr_index
+        );
+        if let Ok(Ok(res)) =
+            tokio::time::timeout_at(deadline, self.client.get(&issues_url).send()).await
+        {
+            if res.status().is_success() {
+                if let Ok(Ok(val)) =
+                    tokio::time::timeout_at(deadline, res.json::<serde_json::Value>()).await
+                {
+                    comments.extend(parse_comments_array(&val, false));
+                }
+            } else {
+                warn!(
+                    "Failed to fetch Forgejo PR #{} issue comments: HTTP {}",
+                    pr_index,
+                    res.status()
+                );
+            }
+        }
+
+        // 2. Inline review comments via `/pulls/{index}/reviews` -> `/reviews/{id}/comments`.
+        // Continue across empty pages while pagination headers indicate more pages, because
+        // Forgejo omits other users' pending reviews from a page without shrinking total pages.
+        let mut review_ids = Vec::new();
+        for page in 1..=MAX_REVIEW_PAGES {
+            if tokio::time::Instant::now() >= deadline {
+                warn!(
+                    "Timed out fetching Forgejo PR #{} review list after {}s",
+                    pr_index,
+                    TOTAL_COMMENTS_TIMEOUT.as_secs()
+                );
+                break;
+            }
+            let reviews_url = format!(
+                "{}/api/v1/repos/{}/pulls/{}/reviews?limit={}&page={}",
+                self.base_url, repo, pr_index, PAGE_LIMIT, page
             );
-            if let Ok(res) = self.client.get(&url).send().await {
+            let Ok(Ok(res)) =
+                tokio::time::timeout_at(deadline, self.client.get(&reviews_url).send()).await
+            else {
+                break;
+            };
+            if !res.status().is_success() {
+                warn!(
+                    "Failed to fetch Forgejo PR #{} reviews page {}: HTTP {}",
+                    pr_index,
+                    page,
+                    res.status()
+                );
+                break;
+            }
+            let has_next_link = res
+                .headers()
+                .get("link")
+                .and_then(|v| v.to_str().ok())
+                .is_some_and(|link| link.contains("rel=\"next\""));
+            let total_count = res
+                .headers()
+                .get("x-total-count")
+                .and_then(|v| v.to_str().ok())
+                .and_then(|s| s.trim().parse::<usize>().ok());
+
+            let Ok(Ok(val)) =
+                tokio::time::timeout_at(deadline, res.json::<serde_json::Value>()).await
+            else {
+                break;
+            };
+            let Some(arr) = val.as_array() else {
+                break;
+            };
+            for review in arr {
+                if let Some(id) = review.get("id").and_then(|v| v.as_u64()) {
+                    review_ids.push(id);
+                }
+            }
+
+            let has_more_by_total = total_count.is_some_and(|total| page * PAGE_LIMIT < total);
+            let has_more = if has_next_link || total_count.is_some() {
+                has_next_link || has_more_by_total
+            } else {
+                arr.len() >= PAGE_LIMIT
+            };
+            if !has_more {
+                break;
+            }
+        }
+
+        let start = review_ids.len().saturating_sub(MAX_REVIEWS_TO_FETCH);
+        for &review_id in &review_ids[start..] {
+            if tokio::time::Instant::now() >= deadline {
+                warn!(
+                    "Timed out fetching Forgejo PR #{} inline review comments after {}s",
+                    pr_index,
+                    TOTAL_COMMENTS_TIMEOUT.as_secs()
+                );
+                break;
+            }
+            let review_comments_url = format!(
+                "{}/api/v1/repos/{}/pulls/{}/reviews/{}/comments",
+                self.base_url, repo, pr_index, review_id
+            );
+            if let Ok(Ok(res)) =
+                tokio::time::timeout_at(deadline, self.client.get(&review_comments_url).send())
+                    .await
+            {
                 if res.status().is_success() {
-                    if let Ok(val) = res.json::<serde_json::Value>().await {
-                        comments.extend(parse_comments_array(&val, include_loc));
+                    if let Ok(Ok(val)) =
+                        tokio::time::timeout_at(deadline, res.json::<serde_json::Value>()).await
+                    {
+                        comments.extend(parse_comments_array(&val, true));
                     }
                 } else {
                     warn!(
-                        "Failed to fetch Forgejo PR #{} {} comments: HTTP {}",
+                        "Failed to fetch Forgejo PR #{} review {} comments: HTTP {}",
                         pr_index,
-                        endpoint,
+                        review_id,
                         res.status()
                     );
                 }
             }
         }
+
         Ok(comments)
     }
 
@@ -213,5 +337,91 @@ impl Forge for ForgejoClient {
 
         info!("Successfully submitted review to Forgejo PR #{}", pr_index);
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::TcpListener;
+
+    #[test]
+    fn rejects_plain_http_with_token_but_allows_uncredentialled_http_and_https() {
+        assert!(
+            ForgejoClient::new(
+                "http://git.example.com".to_string(),
+                Some("secret-token".to_string())
+            )
+            .is_err()
+        );
+        assert!(ForgejoClient::new("http://127.0.0.1:3000".to_string(), None).is_ok());
+        assert!(
+            ForgejoClient::new(
+                "https://git.example.com".to_string(),
+                Some("secret-token".to_string())
+            )
+            .is_ok()
+        );
+    }
+
+    #[tokio::test]
+    async fn fetches_issue_and_paginated_review_inline_comments() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+
+        let server = tokio::spawn(async move {
+            for _ in 0..4 {
+                let (mut stream, _) = listener.accept().await.unwrap();
+                let mut buf = [0u8; 4096];
+                let n = stream.read(&mut buf).await.unwrap_or(0);
+                let req = String::from_utf8_lossy(&buf[..n]);
+                let path = req
+                    .lines()
+                    .next()
+                    .and_then(|l| l.split_whitespace().nth(1))
+                    .unwrap_or("");
+
+                let (extra_headers, body) = if path
+                    .starts_with("/api/v1/repos/o/r/issues/7/comments")
+                {
+                    (
+                        "",
+                        r#"[{"user":{"username":"alice"},"body":"General PR note"}]"#,
+                    )
+                } else if path.contains("/pulls/7/reviews?") && path.contains("page=1") {
+                    // Empty page 1 with rel="next" header simulates hidden pending reviews.
+                    ("Link: <http://example/page=2>; rel=\"next\"\r\n", r#"[]"#)
+                } else if path.contains("/pulls/7/reviews?") && path.contains("page=2") {
+                    ("", r#"[{"id": 99}]"#)
+                } else if path == "/api/v1/repos/o/r/pulls/7/reviews/99/comments" {
+                    (
+                        "",
+                        r#"[{"user":{"login":"bob"},"path":"src/lib.rs","position":12,"body":"Check nil"}]"#,
+                    )
+                } else {
+                    ("", "[]")
+                };
+
+                let resp = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n{extra_headers}Content-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                let _ = stream.write_all(resp.as_bytes()).await;
+            }
+        });
+
+        let client = ForgejoClient::new(format!("http://{addr}"), None).unwrap();
+        let comments = client.fetch_pr_comments("o/r", 7).await.unwrap();
+        assert_eq!(comments.len(), 2);
+        assert_eq!(comments[0].author, "alice");
+        assert_eq!(comments[0].body, "General PR note");
+        assert_eq!(comments[0].path, None);
+        assert_eq!(comments[1].author, "bob");
+        assert_eq!(comments[1].path.as_deref(), Some("src/lib.rs"));
+        assert_eq!(comments[1].line, Some(12));
+        assert_eq!(comments[1].body, "Check nil");
+
+        server.await.unwrap();
     }
 }
