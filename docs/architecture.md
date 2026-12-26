@@ -9,7 +9,7 @@ Revue is a single Rust binary (`revue`) with an embedded static Svelte 5 web das
 ```mermaid
 flowchart TD
   CLI["CLI (src/main.rs)"] --> Diff["Local diff / PR review (src/reviewer/)"]
-  Webhook["GitHub / Forgejo Webhook"] --> Server["Axum Daemon (src/server.rs)"]
+  Webhook["GitHub / Forgejo Webhook"] --> Server["Axum Daemon (src/server/)"]
   UI["Svelte 5 Dashboard (web/)"] --> Server
   MCP["Coding Agent (stdio)"] --> McpSrv["MCP Server (src/mcp.rs)"]
   McpSrv --> Diff
@@ -32,7 +32,7 @@ flowchart TD
 | Review pipeline | `src/reviewer/` | Orchestration (`mod.rs`), prompt building & untrusted-text containment (`prompts.rs`), and Pass 0 Semgrep AST scanning (`semgrep.rs`) |
 | Providers | `src/providers/` | Multi-provider cascade with quota/error failover: `antigravity.rs`, `gemini.rs`, `claude.rs`, `openai_compat.rs`, shared CLI runner in `cli.rs` |
 | Forges | `src/forges/` | Forge-agnostic PR fetch and inline comment posting: `github.rs`, `forgejo.rs`, shared trait in `mod.rs` |
-| Daemon & API | `src/server.rs` | Axum HTTP server: `/health`, `/webhook` (constant-time HMAC-SHA256 verification), `/api/*` (API-key guarded), and static SPA serving |
+| Daemon & API | `src/server/` (`mod.rs`, `auth.rs`, `handlers.rs`, `jobs.rs`, `types.rs`, `webhook.rs`) | Axum HTTP server: `/health`, `/webhook` (constant-time HMAC-SHA256 verification), `/api/*` (API-key guarded), bounded job runner, and static SPA serving |
 | Persistence | `src/db.rs` | `sqlx` store supporting SQLite (default) and PostgreSQL for review history, findings, and metrics |
 | Security isolation | `src/sandbox.rs`, `src/scrubber.rs` | Linux Landlock restrictions for child processes and redaction of tokens/credentials before prompts leave the host |
 | Rule synthesis | `src/synthesizer.rs` | Turns verified review findings into Semgrep YAML rules (`revue learn-rule`) |

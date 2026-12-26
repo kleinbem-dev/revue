@@ -46,7 +46,7 @@ For UI iteration, run `cd web && npm run dev` alongside the daemon.
 ## Security and review boundaries
 
 Always label `--label cr-review` (and open `--draft` in unattended runs) for changes touching:
-- Webhook HMAC verification, `/api` authentication, or `--insecure-webhooks` (`src/server.rs`)
+- Webhook HMAC verification, `/api` authentication, or `--insecure-webhooks` (`src/server/auth.rs`, `src/server/webhook.rs`)
 - Landlock filesystem/process sandboxing (`src/sandbox.rs`) and secret scrubbing (`src/scrubber.rs`)
 - NixOS service hardening, users, and secret handling (`nix/module.nix`)
 - CI workflows (`.github/workflows/`)
