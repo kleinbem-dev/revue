@@ -35,13 +35,13 @@ struct EvalFixture {
     judge_response: Option<String>,
 }
 
-fn severity_rank(sev: &str) -> u8 {
+fn severity_rank(sev: &str) -> Option<u8> {
     match sev.to_lowercase().as_str() {
-        "security" | "critical" => 4,
-        "bug" | "error" => 3,
-        "performance" | "warning" => 2,
-        "info" | "style" => 1,
-        _ => 2,
+        "security" | "critical" => Some(4),
+        "bug" | "error" => Some(3),
+        "performance" | "warning" => Some(2),
+        "info" | "style" => Some(1),
+        _ => None,
     }
 }
 
@@ -218,6 +218,14 @@ fn test_eval_benchmark_fixtures_load_and_parse() {
             );
         }
 
+        if let Some(ref min_sev) = fixture.expected_min_severity {
+            assert!(
+                severity_rank(min_sev).is_some(),
+                "fixture {} has unknown expected_min_severity `{min_sev}`",
+                fixture.id
+            );
+        }
+
         if let Some(ref judge_raw) = fixture.judge_response {
             let output = parse_review_response(judge_raw).unwrap_or_else(|e| {
                 panic!("fixture {} has unparseable judge_response: {e}", fixture.id)
@@ -259,6 +267,7 @@ async fn test_eval_benchmark_pipeline_replay_scorecard() {
     let mut detected_true_positives = 0;
     let mut total_traps = 0;
     let mut rejected_traps = 0;
+    let mut true_positive_findings = 0;
     let mut total_verified_findings = 0;
 
     println!("\n======================= REVUE EVALUATION HARNESS =======================");
@@ -337,11 +346,17 @@ async fn test_eval_benchmark_pipeline_replay_scorecard() {
             let min_rank = fixture
                 .expected_min_severity
                 .as_deref()
-                .map(severity_rank)
+                .map(|s| {
+                    severity_rank(s)
+                        .unwrap_or_else(|| panic!("unknown expected_min_severity `{s}`"))
+                })
                 .unwrap_or(1);
-            let caught = matching_target_issues
+            let qualifying_count = matching_target_issues
                 .iter()
-                .any(|i| severity_rank(&i.severity) >= min_rank);
+                .filter(|i| severity_rank(&i.severity).unwrap_or(0) >= min_rank)
+                .count();
+            true_positive_findings += qualifying_count;
+            let caught = qualifying_count > 0;
             if caught {
                 detected_true_positives += 1;
                 let top_issue = matching_target_issues[0];
@@ -374,7 +389,7 @@ async fn test_eval_benchmark_pipeline_replay_scorecard() {
     };
 
     let precision = if total_verified_findings > 0 {
-        (detected_true_positives as f64 / total_verified_findings as f64) * 100.0
+        (true_positive_findings as f64 / total_verified_findings as f64) * 100.0
     } else {
         100.0
     };
@@ -564,7 +579,15 @@ async fn test_eval_live_ollama_benchmark() {
         .build()
         .unwrap();
 
-    let health_check = match client.get(&health_url).send().await {
+    let api_key = std::env::var("OPENAI_API_KEY")
+        .ok()
+        .filter(|k| !k.trim().is_empty());
+    let mut health_req = client.get(&health_url);
+    if !use_ollama && let Some(ref key) = api_key {
+        health_req = health_req.bearer_auth(key);
+    }
+
+    let health_check = match health_req.send().await {
         Ok(resp) => resp.error_for_status(),
         Err(e) => {
             println!(
@@ -587,6 +610,7 @@ async fn test_eval_live_ollama_benchmark() {
     let mut caught = 0;
     let mut traps = 0;
     let mut rejected = 0;
+    let mut true_positive_findings = 0;
     let mut total_verified_findings = 0;
     let mut inference_errors = 0;
 
@@ -608,7 +632,7 @@ async fn test_eval_live_ollama_benchmark() {
                 "Eval OpenAI-Compatible".to_string(),
                 endpoint.clone(),
                 model.clone(),
-                std::env::var("OPENAI_API_KEY").ok(),
+                api_key.clone(),
             ))
         };
         let chain = ProviderChain::new(vec![provider]);
@@ -647,6 +671,7 @@ async fn test_eval_live_ollama_benchmark() {
                     }
                 } else {
                     true_positives += 1;
+                    true_positive_findings += target_issues;
                     if target_issues > 0 {
                         caught += 1;
                         println!("  ✔ [LIVE BUG CAUGHT]     {:<38}", fixture.id);
@@ -663,7 +688,7 @@ async fn test_eval_live_ollama_benchmark() {
     }
 
     let precision = if total_verified_findings > 0 {
-        (caught as f64 / total_verified_findings as f64) * 100.0
+        (true_positive_findings as f64 / total_verified_findings as f64) * 100.0
     } else {
         100.0
     };
