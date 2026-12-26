@@ -1,0 +1,11 @@
+{
+  "id": "eval-12-svelte-semantic-tokens-trap",
+  "name": "Semantic Theme Tokens and color-mix in Svelte Component",
+  "description": "Using color-mix with currentColor and semantic --color-* / --ui-* variables works across light and dark modes without hardcoded hex colors",
+  "diff": "diff --git a/web/src/lib/components/TriggerModal.svelte b/web/src/lib/components/TriggerModal.svelte\n--- a/web/src/lib/components/TriggerModal.svelte\n+++ b/web/src/lib/components/TriggerModal.svelte\n@@ -460,5 +460,5 @@\n \t.spinner {\n \t\twidth: 14px;\n \t\theight: 14px;\n-\t\tborder: 2px solid rgba(255, 255, 255, 0.35);\n+\t\tborder: 2px solid color-mix(in srgb, currentColor 35%, transparent);\n \t\tborder-top-color: currentColor;\n \t\tborder-radius: var(--ui-radius-full);\n \t}\n",
+  "expected_type": "false_positive_trap",
+  "expected_dismissal": true,
+  "expected_file": "web/src/lib/components/TriggerModal.svelte",
+  "detective_response": "- In `web/src/lib/components/TriggerModal.svelte`: Replaced `rgba(...)` with `color-mix(in srgb, currentColor 35%, transparent)`; check browser compatibility and contrast.",
+  "judge_response": "```json\n{\n  \"summary\": \"Theme-aware spinner border using color-mix and CSS custom property radius\",\n  \"issues\": []\n}\n```"
+}

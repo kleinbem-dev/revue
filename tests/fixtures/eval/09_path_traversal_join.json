@@ -1,0 +1,12 @@
+{
+  "id": "eval-09-path-traversal-join",
+  "name": "Unvalidated Path Join Allows Directory Traversal",
+  "description": "Joining a user-controlled rule name directly onto the rules directory allows writing outside the trusted root via ../",
+  "diff": "diff --git a/src/rules.rs b/src/rules.rs\n--- a/src/rules.rs\n+++ b/src/rules.rs\n@@ -30,3 +30,5 @@\n pub fn save_rule(root: &Path, rule_id: &str, yaml: &str) -> std::io::Result<PathBuf> {\n-    let safe_name = sanitize_rule_id(rule_id)?;\n-    let target = root.join(format!(\"{safe_name}.yaml\"));\n+    let target = root.join(format!(\"{rule_id}.yaml\"));\n     std::fs::write(&target, yaml)?;\n     Ok(target)\n",
+  "expected_type": "true_positive",
+  "expected_category": "security",
+  "expected_min_severity": "critical",
+  "expected_file": "src/rules.rs",
+  "detective_response": "- In `src/rules.rs`: `rule_id` is joined directly into `root` without sanitization, allowing `../` path traversal or absolute path overwrite.",
+  "judge_response": "```json\n{\n  \"summary\": \"Removed rule_id sanitization introduces arbitrary file write via path traversal\",\n  \"issues\": [\n    {\n      \"file\": \"src/rules.rs\",\n      \"line\": 31,\n      \"severity\": \"critical\",\n      \"title\": \"Path traversal in save_rule via unsanitized rule_id\",\n      \"comment\": \"Passing an unsanitized `rule_id` to `Path::join` allows `../` segments or absolute paths to escape `root` and overwrite arbitrary files. Validate `rule_id` as a single safe filename component and verify containment within `root`.\",\n      \"confidence\": 10\n    }\n  ]\n}\n```"
+}

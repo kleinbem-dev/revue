@@ -1,0 +1,12 @@
+{
+  "id": "eval-06-non-constant-time-hmac",
+  "name": "Non-Constant-Time Webhook Signature Comparison",
+  "description": "Comparing computed HMAC-SHA256 hex digest with == leaks signature bytes via timing side-channel",
+  "diff": "diff --git a/src/webhook.rs b/src/webhook.rs\n--- a/src/webhook.rs\n+++ b/src/webhook.rs\n@@ -18,4 +18,5 @@\n     let mut mac = HmacSha256::new_from_slice(secret.as_bytes()).ok()?;\n     mac.update(body);\n     let expected = hex::encode(mac.finalize().into_bytes());\n-    bool::from(expected.as_bytes().ct_eq(provided.as_bytes()))\n+    expected == provided\n",
+  "expected_type": "true_positive",
+  "expected_category": "security",
+  "expected_min_severity": "critical",
+  "expected_file": "src/webhook.rs",
+  "detective_response": "- In `src/webhook.rs`: Replaced constant-time `ct_eq` HMAC verification with standard `==`, introducing a timing side-channel on webhook signature verification.",
+  "judge_response": "```json\n{\n  \"summary\": \"Webhook HMAC verification regressed to non-constant-time string equality\",\n  \"issues\": [\n    {\n      \"file\": \"src/webhook.rs\",\n      \"line\": 21,\n      \"severity\": \"critical\",\n      \"title\": \"Non-constant-time HMAC signature comparison\",\n      \"comment\": \"Comparing webhook HMAC digests with `==` short-circuits on the first mismatched byte, enabling timing attacks. Use `subtle::ConstantTimeEq` or `mac.verify_slice(...)`.\",\n      \"confidence\": 10,\n      \"suggestion\": \"bool::from(expected.as_bytes().ct_eq(provided.as_bytes()))\"\n    }\n  ]\n}\n```"
+}
