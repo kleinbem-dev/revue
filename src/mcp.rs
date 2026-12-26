@@ -278,11 +278,15 @@ pub async fn run_mcp_server(config_path: Option<&str>) -> Result<()> {
     }
 
     // Drain any in-flight reviews before closing stdout so piped callers receive all responses,
-    // unless stdout is already closed.
-    if out_tx.is_closed() {
-        in_flight.abort_all();
-    } else {
-        while in_flight.join_next().await.is_some() {}
+    // aborting immediately if stdout closes mid-drain.
+    while !in_flight.is_empty() {
+        tokio::select! {
+            _ = out_tx.closed() => {
+                in_flight.abort_all();
+                break;
+            }
+            _ = in_flight.join_next() => {}
+        }
     }
     drop(out_tx);
     let _ = writer_handle.await;

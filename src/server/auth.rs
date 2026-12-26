@@ -59,9 +59,11 @@ pub(crate) fn normalize_repo_slug(
         if trimmed.is_empty() {
             None
         } else {
-            reqwest::Url::parse(trimmed)
+            let host = reqwest::Url::parse(trimmed)
                 .ok()
                 .and_then(|u| u.host_str().map(str::to_string))
+                .ok_or("Configured forge URL is invalid")?;
+            Some(host)
         }
     };
 
@@ -296,6 +298,11 @@ mod tests {
             Ok("owner/repo".to_string())
         );
         assert!(normalize_repo_slug("github.com/owner/repo", &ghe_cfg).is_err());
+
+        let mut bad_url_cfg = crate::config::RevueConfig::default();
+        bad_url_cfg.forge.r#type = "auto".to_string();
+        bad_url_cfg.forge.url = "not-a-valid-url".to_string();
+        assert!(normalize_repo_slug("github.com/owner/repo", &bad_url_cfg).is_err());
     }
 
     #[test]
