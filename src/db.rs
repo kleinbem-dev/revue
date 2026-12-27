@@ -171,11 +171,20 @@ pub fn url_has_credentials(url: &str) -> bool {
         return false;
     }
 
-    // Fallback for malformed URLs with userinfo in the authority section.
+    // Fallback for malformed or multi-host URLs (e.g. `postgres://h1:5432,h2:5432/db?...`)
+    // that `reqwest::Url::parse` rejects.
     if let Some((_, rest)) = trimmed.split_once("://") {
         let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
         if authority.contains('@') {
             return true;
+        }
+        if let Some((_, query)) = rest.split_once('?') {
+            let probe = format!("postgres://localhost/?{query}");
+            if reqwest::Url::parse(&probe)
+                .is_ok_and(|url| url.query_pairs().any(|(k, _)| is_credential_param_key(&k)))
+            {
+                return true;
+            }
         }
     }
 
@@ -729,6 +738,12 @@ mod tests {
         ));
         assert!(url_has_credentials(
             "postgres://db.internal/revue?sslpassword=secret"
+        ));
+        assert!(url_has_credentials(
+            "postgres://h1:5432,h2:5432/revue?password=secret"
+        ));
+        assert!(url_has_credentials(
+            "postgres://h1:5432,h2:5432/revue?sslpassword=secret"
         ));
         assert!(url_has_credentials(
             "host=db.internal user=revue password=secret dbname=revue"

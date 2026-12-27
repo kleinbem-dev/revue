@@ -193,18 +193,34 @@ fn daemon_rejects_secrets_on_command_line() {
     for args in [
         &["daemon", "--api-key", "super-secret"][..],
         &["daemon", "--webhook-secret", "super-secret"][..],
-        &[
-            "daemon",
-            "--database-url",
-            "postgres://revue:super-secret@127.0.0.1:5432/revue",
-        ][..],
     ] {
         let out = Command::new(bin).args(args).output().unwrap();
         assert!(
             !out.status.success(),
             "expected failure for args {args:?}, got success"
         );
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(
+            stderr.contains("unexpected argument"),
+            "expected clap argument-parser error for {args:?}, got: {stderr}"
+        );
     }
+
+    let db_out = Command::new(bin)
+        .args([
+            "daemon",
+            "--database-url",
+            "postgres://revue:super-secret@127.0.0.1:5432/revue",
+        ])
+        .output()
+        .unwrap();
+    assert!(!db_out.status.success());
+    let db_stderr = String::from_utf8_lossy(&db_out.stderr);
+    assert!(
+        db_stderr.contains("Refusing credential-bearing --database-url")
+            && db_stderr.contains("DATABASE_URL"),
+        "expected credential-rejection message, got: {db_stderr}"
+    );
 }
 
 #[cfg(target_os = "linux")]

@@ -155,13 +155,29 @@ static EXTRA_HIDDEN_PATHS: std::sync::Mutex<Vec<PathBuf>> = std::sync::Mutex::ne
 
 /// Records an additional secret file or directory (such as `--webhook-secret-file` or
 /// `--api-key-file`) that Landlock must hide from confined children.
+///
+/// Stores both the configured path (anchored to `current_dir` if relative, so symlinks
+/// are re-resolved on every child spawn if rotated) and its current canonical target.
 pub fn add_hidden_path(path: impl AsRef<Path>) {
-    let resolved = real_path(path.as_ref()).unwrap_or_else(|| path.as_ref().to_path_buf());
+    let raw = path.as_ref();
+    let configured = if raw.is_absolute() {
+        raw.to_path_buf()
+    } else if let Ok(cwd) = std::env::current_dir() {
+        cwd.join(raw)
+    } else {
+        raw.to_path_buf()
+    };
+    let resolved = real_path(&configured);
     let mut paths = EXTRA_HIDDEN_PATHS
         .lock()
         .expect("sandbox hidden paths lock poisoned");
-    if !paths.contains(&resolved) {
-        paths.push(resolved);
+    if !paths.contains(&configured) {
+        paths.push(configured);
+    }
+    if let Some(target) = resolved
+        && !paths.contains(&target)
+    {
+        paths.push(target);
     }
 }
 
@@ -617,21 +633,47 @@ mod tests {
     }
 
     #[test]
-    fn add_hidden_path_registers_secret_files() {
+    fn add_hidden_path_registers_secret_files_and_tracks_symlink_rotation() {
         let dir = crate::providers::cli::EmptyDir::new("revue-sandbox-extra").unwrap();
-        let secret = dir.path().join("api-key");
-        std::fs::write(&secret, "secret").unwrap();
-        let canonical = std::fs::canonicalize(&secret).unwrap();
+        let target_a = dir.path().join("api-key-a");
+        let target_b = dir.path().join("api-key-b");
+        std::fs::write(&target_a, "secret-a").unwrap();
+        std::fs::write(&target_b, "secret-b").unwrap();
+        let canonical_a = std::fs::canonicalize(&target_a).unwrap();
+        let canonical_b = std::fs::canonicalize(&target_b).unwrap();
 
-        add_hidden_path(&secret);
-        let paths = hidden_paths(Tool::Claude);
+        let link = dir.path().join("api-key-link");
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(&target_a, &link).unwrap();
+        #[cfg(not(unix))]
+        std::fs::copy(&target_a, &link).unwrap();
+
+        add_hidden_path(&link);
+        let paths_before = hidden_paths(Tool::Claude);
+        assert!(
+            paths_before.contains(&canonical_a),
+            "expected {canonical_a:?} in {paths_before:?}"
+        );
+
+        #[cfg(unix)]
+        {
+            std::fs::remove_file(&link).unwrap();
+            std::os::unix::fs::symlink(&target_b, &link).unwrap();
+            let paths_after = hidden_paths(Tool::Claude);
+            assert!(
+                paths_after.contains(&canonical_a) && paths_after.contains(&canonical_b),
+                "expected both {canonical_a:?} and {canonical_b:?} in {paths_after:?}"
+            );
+        }
+
+        let configured = if link.is_absolute() {
+            link.clone()
+        } else {
+            std::env::current_dir().unwrap().join(&link)
+        };
         EXTRA_HIDDEN_PATHS
             .lock()
             .unwrap()
-            .retain(|p| p != &canonical);
-        assert!(
-            paths.contains(&canonical),
-            "expected {canonical:?} in {paths:?}"
-        );
+            .retain(|p| p != &configured && p != &canonical_a && p != &canonical_b);
     }
 }

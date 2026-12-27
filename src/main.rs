@@ -116,6 +116,17 @@ enum Commands {
     },
 }
 
+/// Resolves `path`, registers both the configured path and its canonical target in the
+/// sandbox hide list, and reads the exact canonical target so startup symlink rotation
+/// cannot leave the loaded secret unprotected.
+fn load_and_hide_secret_file(path: &Path, flag: &str) -> Result<String> {
+    let resolved = std::fs::canonicalize(path)
+        .with_context(|| format!("Failed to resolve {flag} '{}'", path.display()))?;
+    revue::sandbox::add_hidden_path(path);
+    revue::sandbox::add_hidden_path(&resolved);
+    read_secret_file(&resolved, flag)
+}
+
 fn read_secret_file(path: &Path, flag: &str) -> Result<String> {
     let raw = std::fs::read_to_string(path)
         .with_context(|| format!("Failed to read {flag} '{}'", path.display()))?;
@@ -194,19 +205,13 @@ async fn main() -> Result<()> {
                     "Refusing credential-bearing --database-url on the command line (visible via /proc/<pid>/cmdline); pass it via the DATABASE_URL environment variable instead."
                 );
             }
-            if let Some(path) = webhook_secret_file.as_deref() {
-                revue::sandbox::add_hidden_path(path);
-            }
-            if let Some(path) = api_key_file.as_deref() {
-                revue::sandbox::add_hidden_path(path);
-            }
             let webhook_secret = webhook_secret_file
                 .as_deref()
-                .map(|p| read_secret_file(p, "--webhook-secret-file"))
+                .map(|p| load_and_hide_secret_file(p, "--webhook-secret-file"))
                 .transpose()?;
             let api_key = api_key_file
                 .as_deref()
-                .map(|p| read_secret_file(p, "--api-key-file"))
+                .map(|p| load_and_hide_secret_file(p, "--api-key-file"))
                 .transpose()?;
             info!("Starting revue daemon");
             server::run_daemon(
