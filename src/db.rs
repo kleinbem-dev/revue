@@ -86,6 +86,103 @@ pub struct NewReviewRecord<'a> {
     pub findings_json: &'a str,
 }
 
+fn is_credential_param_key(key: &str) -> bool {
+    key.eq_ignore_ascii_case("password")
+        || key.eq_ignore_ascii_case("pgpassword")
+        || key.eq_ignore_ascii_case("passfile")
+        || key.eq_ignore_ascii_case("sslpassword")
+}
+
+/// Parses libpq `keyword = value` connection strings (allowing optional whitespace
+/// around `=` and single-quoted values) and returns `true` if any credential key appears.
+fn libpq_has_credential_key(input: &str) -> bool {
+    let mut chars = input.chars().peekable();
+    while let Some(&ch) = chars.peek() {
+        if ch.is_whitespace() {
+            chars.next();
+            continue;
+        }
+        let mut key = String::new();
+        while let Some(&c) = chars.peek() {
+            if c == '=' || c.is_whitespace() {
+                break;
+            }
+            key.push(c);
+            chars.next();
+        }
+        while chars.peek().is_some_and(|c| c.is_whitespace()) {
+            chars.next();
+        }
+        if chars.peek() != Some(&'=') {
+            return false;
+        }
+        chars.next(); // consume '='
+        if is_credential_param_key(&key) {
+            return true;
+        }
+        while chars.peek().is_some_and(|c| c.is_whitespace()) {
+            chars.next();
+        }
+        if chars.peek() == Some(&'\'') {
+            chars.next(); // opening quote
+            let mut escaped = false;
+            for c in chars.by_ref() {
+                if escaped {
+                    escaped = false;
+                } else if c == '\\' {
+                    escaped = true;
+                } else if c == '\'' {
+                    break;
+                }
+            }
+        } else {
+            while let Some(&c) = chars.peek() {
+                if c.is_whitespace() {
+                    break;
+                }
+                chars.next();
+            }
+        }
+    }
+    false
+}
+
+/// Returns `true` when `url` embeds credentials (URL userinfo such as `user:pass@host` or
+/// `user@host`, a `password`/`pgpassword`/`passfile`/`sslpassword` query parameter, or a
+/// libpq keyword=value token). Used to reject credential-bearing `--database-url` CLI
+/// arguments that would be exposed in `/proc/<pid>/cmdline`.
+#[must_use]
+pub fn url_has_credentials(url: &str) -> bool {
+    let trimmed = url.trim();
+    if trimmed.is_empty() {
+        return false;
+    }
+
+    if let Ok(parsed) = reqwest::Url::parse(trimmed) {
+        if !parsed.username().is_empty() || parsed.password().is_some() {
+            return true;
+        }
+        if parsed
+            .query_pairs()
+            .any(|(k, _)| is_credential_param_key(&k))
+        {
+            return true;
+        }
+        return false;
+    }
+
+    // Fallback for malformed URLs with userinfo in the authority section.
+    if let Some((_, rest)) = trimmed.split_once("://") {
+        let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
+        if authority.contains('@') {
+            return true;
+        }
+    }
+
+    // Fallback for libpq key=value connection strings (e.g. `host=db password = secret`).
+    libpq_has_credential_key(trimmed)
+}
+
 pub fn default_database_url() -> String {
     if let Ok(url) = std::env::var("DATABASE_URL")
         && !url.trim().is_empty()
@@ -611,5 +708,48 @@ mod tests {
         assert!(id > 0);
         let recent = db.list_recent_reviews(5).await.unwrap();
         assert_eq!(recent[0].summary, "migrated");
+    }
+
+    #[test]
+    fn detects_credentials_in_database_urls() {
+        // Credential-bearing URLs must be rejected on CLI.
+        assert!(url_has_credentials(
+            "postgres://revue:secret@db.internal:5432/revue"
+        ));
+        assert!(url_has_credentials("postgresql://revue@db.internal/revue"));
+        assert!(url_has_credentials("postgres://:secret@db.internal/revue"));
+        assert!(url_has_credentials(
+            "postgres://db.internal/revue?password=secret"
+        ));
+        assert!(url_has_credentials(
+            "postgres://db.internal/revue?user=revue&%70assword=secret"
+        ));
+        assert!(url_has_credentials(
+            "postgres://db.internal/revue?PGPASSWORD=secret"
+        ));
+        assert!(url_has_credentials(
+            "postgres://db.internal/revue?sslpassword=secret"
+        ));
+        assert!(url_has_credentials(
+            "host=db.internal user=revue password=secret dbname=revue"
+        ));
+        assert!(url_has_credentials(
+            "host = db.internal password = 'my secret' dbname = revue"
+        ));
+        assert!(url_has_credentials("host=db.internal sslpassword = secret"));
+        assert!(url_has_credentials("host=db.internal pgpassword=secret"));
+
+        // Non-credential URLs (including SQLite paths containing '@') stay allowed.
+        assert!(!url_has_credentials(
+            "sqlite:///var/lib/revue/revue.db?mode=rwc"
+        ));
+        assert!(!url_has_credentials(
+            "sqlite:///tmp/user@dir/revue.db?mode=rwc"
+        ));
+        assert!(!url_has_credentials("sqlite::memory:"));
+        assert!(!url_has_credentials("postgres://db.internal:5432/revue"));
+        assert!(!url_has_credentials(
+            "host = db.internal dbname = 'my password db'"
+        ));
     }
 }

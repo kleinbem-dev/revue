@@ -179,7 +179,9 @@ revue pr 42 --repo owner/repo
 Start the HTTP webhook listener:
 
 ```bash
-revue daemon --listen 0.0.0.0:8383 --webhook-secret "my-hmac-secret"
+REVUE_WEBHOOK_SECRET="my-hmac-secret" revue daemon --listen 0.0.0.0:8383
+# Or load secrets from files (hidden from sandboxed provider CLIs):
+# revue daemon --listen 0.0.0.0:8383 --webhook-secret-file /run/secrets/webhook-secret
 ```
 
 Configure your webhook in **GitHub** or **Forgejo / Gitea**:

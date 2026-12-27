@@ -1,7 +1,7 @@
-use anyhow::Result;
+use anyhow::{Context, Result};
 use clap::{Parser, Subcommand};
 use std::io::IsTerminal;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use tracing::info;
 
 use revue::{config, db, mcp, reviewer, server, synthesizer};
@@ -61,13 +61,15 @@ enum Commands {
         #[arg(short, long)]
         listen: Option<String>,
 
-        /// Webhook HMAC secret for signature verification (or set REVUE_WEBHOOK_SECRET)
-        #[arg(long, env = "REVUE_WEBHOOK_SECRET")]
-        webhook_secret: Option<String>,
+        /// File containing the webhook HMAC secret for signature verification
+        /// (alternatively set REVUE_WEBHOOK_SECRET or forge.webhook_secret in config)
+        #[arg(long, env = "REVUE_WEBHOOK_SECRET_FILE")]
+        webhook_secret_file: Option<PathBuf>,
 
-        /// API key for authenticating /api routes (or set REVUE_API_KEY)
-        #[arg(long, env = "REVUE_API_KEY")]
-        api_key: Option<String>,
+        /// File containing the API key for authenticating /api routes
+        /// (alternatively set REVUE_API_KEY or server.api_key in config)
+        #[arg(long, env = "REVUE_API_KEY_FILE")]
+        api_key_file: Option<PathBuf>,
 
         /// Allow unauthenticated webhooks (insecure testing mode only)
         #[arg(long, default_value_t = false)]
@@ -77,8 +79,9 @@ enum Commands {
         #[arg(long, env = "REVUE_STATIC_DIR")]
         static_dir: Option<String>,
 
-        /// Database URL (sqlite:///path/to/revue.db or postgres://user:pass@host:5432/revue)
-        #[arg(long, env = "DATABASE_URL")]
+        /// Database URL without embedded credentials (e.g. sqlite:///path/to/revue.db).
+        /// For credential-bearing URLs (such as PostgreSQL with a password), set DATABASE_URL instead.
+        #[arg(long)]
         database_url: Option<String>,
     },
 
@@ -113,6 +116,16 @@ enum Commands {
     },
 }
 
+fn read_secret_file(path: &Path, flag: &str) -> Result<String> {
+    let raw = std::fs::read_to_string(path)
+        .with_context(|| format!("Failed to read {flag} '{}'", path.display()))?;
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        anyhow::bail!("{flag} '{}' is empty", path.display());
+    }
+    Ok(trimmed.to_string())
+}
+
 /// Entry point for the revue CLI and daemon.
 #[tokio::main]
 async fn main() -> Result<()> {
@@ -132,6 +145,9 @@ async fn main() -> Result<()> {
 
     let cli = Cli::parse();
     revue::sandbox::set_config_path(cli.config.as_deref());
+    if let Err(e) = revue::sandbox::harden_process() {
+        tracing::warn!("Failed to harden process (PR_SET_DUMPABLE=0): {e}");
+    }
 
     match cli.command {
         Commands::Init { force } => {
@@ -165,12 +181,33 @@ async fn main() -> Result<()> {
         }
         Commands::Daemon {
             listen,
-            webhook_secret,
-            api_key,
+            webhook_secret_file,
+            api_key_file,
             insecure_webhooks,
             static_dir,
             database_url,
         } => {
+            if let Some(url) = database_url.as_deref()
+                && db::url_has_credentials(url)
+            {
+                anyhow::bail!(
+                    "Refusing credential-bearing --database-url on the command line (visible via /proc/<pid>/cmdline); pass it via the DATABASE_URL environment variable instead."
+                );
+            }
+            if let Some(path) = webhook_secret_file.as_deref() {
+                revue::sandbox::add_hidden_path(path);
+            }
+            if let Some(path) = api_key_file.as_deref() {
+                revue::sandbox::add_hidden_path(path);
+            }
+            let webhook_secret = webhook_secret_file
+                .as_deref()
+                .map(|p| read_secret_file(p, "--webhook-secret-file"))
+                .transpose()?;
+            let api_key = api_key_file
+                .as_deref()
+                .map(|p| read_secret_file(p, "--api-key-file"))
+                .transpose()?;
             info!("Starting revue daemon");
             server::run_daemon(
                 listen.as_deref(),
@@ -234,5 +271,27 @@ mod tests {
     #[test]
     fn cli_definition_has_no_conflicting_flags() {
         Cli::command().debug_assert();
+    }
+
+    #[test]
+    fn daemon_cli_rejects_inline_secret_flags() {
+        assert!(Cli::try_parse_from(["revue", "daemon", "--api-key", "secret"]).is_err());
+        assert!(Cli::try_parse_from(["revue", "daemon", "--webhook-secret", "secret"]).is_err());
+    }
+
+    #[test]
+    fn read_secret_file_trims_and_rejects_blank() {
+        let dir = revue::providers::cli::EmptyDir::new("revue-secret-file").unwrap();
+        let good = dir.path().join("good");
+        std::fs::write(&good, "my-secret\n").unwrap();
+        assert_eq!(
+            read_secret_file(&good, "--api-key-file").unwrap(),
+            "my-secret"
+        );
+
+        let blank = dir.path().join("blank");
+        std::fs::write(&blank, "   \n\t").unwrap();
+        assert!(read_secret_file(&blank, "--api-key-file").is_err());
+        assert!(read_secret_file(&dir.path().join("missing"), "--api-key-file").is_err());
     }
 }
