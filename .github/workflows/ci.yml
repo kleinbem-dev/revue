@@ -32,6 +32,8 @@ jobs:
         run: nix build .#web
       - name: Check unused dependencies
         run: nix shell nixpkgs#cargo-machete --command cargo-machete
+      - name: Rust format
+        run: nix develop --command cargo fmt --check
       - name: Clippy
         run: nix develop --command cargo clippy --all-targets -- -D warnings
       - name: Svelte check

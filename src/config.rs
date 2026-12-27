@@ -331,19 +331,23 @@ impl RevueConfig {
     ];
 
     pub fn find_and_load(explicit_path: Option<&str>) -> Result<Self> {
+        Self::find_and_load_in(Path::new("."), explicit_path)
+    }
+
+    fn find_and_load_in(dir: &Path, explicit_path: Option<&str>) -> Result<Self> {
         if let Some(path) = explicit_path {
             return Self::load_from_path(Path::new(path));
         }
 
         for c in Self::CANDIDATES {
-            let p = Path::new(c);
+            let p = dir.join(c);
             if p.exists() {
                 if *c == ".coderabbit.yaml" {
                     info!("Detected legacy .coderabbit.yaml. Parsing with backward compatibility.");
-                    return Self::load_legacy_coderabbit(p);
+                    return Self::load_legacy_coderabbit(&p);
                 }
                 info!("Loading config from {}", c);
-                return Self::load_from_path(p);
+                return Self::load_from_path(&p);
             }
         }
 
@@ -360,6 +364,10 @@ impl RevueConfig {
     }
 
     pub fn load_from_path(path: &Path) -> Result<Self> {
+        Self::load_from_path_with_env(path, |key| std::env::var(key).ok())
+    }
+
+    fn load_from_path_with_env(path: &Path, env: impl Fn(&str) -> Option<String>) -> Result<Self> {
         let content = std::fs::read_to_string(path)
             .with_context(|| format!("Failed to read config from {:?}", path))?;
 
@@ -367,25 +375,25 @@ impl RevueConfig {
             .with_context(|| format!("Failed to parse YAML from {:?}", path))?;
 
         if cfg.forge.url.trim().is_empty()
-            && let Ok(url) = std::env::var("FORGEJO_URL")
+            && let Some(url) = env("FORGEJO_URL")
         {
             cfg.forge.url = url;
         }
 
         if cfg.forge.github_token.is_none() {
-            cfg.forge.github_token = std::env::var("GITHUB_TOKEN").ok();
+            cfg.forge.github_token = env("GITHUB_TOKEN");
         }
 
         if cfg.forge.forgejo_token.is_none() {
-            cfg.forge.forgejo_token = std::env::var("FORGEJO_TOKEN").ok();
+            cfg.forge.forgejo_token = env("FORGEJO_TOKEN");
         }
 
         if cfg.forge.webhook_secret.is_none() {
-            cfg.forge.webhook_secret = std::env::var("REVUE_WEBHOOK_SECRET").ok();
+            cfg.forge.webhook_secret = env("REVUE_WEBHOOK_SECRET");
         }
 
         if cfg.server.api_key.is_none() {
-            cfg.server.api_key = std::env::var("REVUE_API_KEY").ok();
+            cfg.server.api_key = env("REVUE_API_KEY");
         }
 
         cfg.validate()?;
@@ -638,5 +646,188 @@ reviews:
         assert!(cfg.review.two_pass);
 
         let _ = std::fs::remove_dir_all(bad_dir);
+    }
+
+    struct TempTestDir(std::path::PathBuf);
+
+    impl TempTestDir {
+        fn new(label: &str) -> Self {
+            use std::sync::atomic::{AtomicU64, Ordering};
+            static SEQ: AtomicU64 = AtomicU64::new(0);
+            let id = SEQ.fetch_add(1, Ordering::Relaxed);
+            let dir = std::env::temp_dir().join(format!(
+                "revue-cfg-test-{label}-{}-{id}",
+                std::process::id()
+            ));
+            std::fs::create_dir_all(&dir).expect("create temp test dir");
+            Self(dir)
+        }
+
+        fn path(&self) -> &Path {
+            &self.0
+        }
+    }
+
+    impl Drop for TempTestDir {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    #[test]
+    fn validate_enforces_max_diff_tokens_lower_bound() {
+        for invalid in [0, 1, 9] {
+            let mut cfg = RevueConfig::default();
+            cfg.review.max_diff_tokens = invalid;
+            let err = cfg
+                .validate()
+                .expect_err(&format!("max_diff_tokens={invalid} should fail"));
+            assert!(
+                err.to_string().contains("at least 10"),
+                "unexpected error for {invalid}: {err}"
+            );
+        }
+
+        for valid in [10, 11, 24_000] {
+            let mut cfg = RevueConfig::default();
+            cfg.review.max_diff_tokens = valid;
+            cfg.validate()
+                .unwrap_or_else(|e| panic!("max_diff_tokens={valid} should pass: {e}"));
+        }
+
+        let dir = TempTestDir::new("validate-yaml");
+        let too_small = dir.path().join("too-small.yaml");
+        std::fs::write(&too_small, "review:\n  max_diff_tokens: 9\n").unwrap();
+        assert!(RevueConfig::load_from_path(&too_small).is_err());
+
+        let exact_min = dir.path().join("exact-min.yaml");
+        std::fs::write(&exact_min, "review:\n  max_diff_tokens: 10\n").unwrap();
+        let cfg = RevueConfig::load_from_path(&exact_min).unwrap();
+        assert_eq!(cfg.review.max_diff_tokens, 10);
+    }
+
+    #[test]
+    fn load_from_path_prefers_file_values_over_env_fallbacks() {
+        let dir = TempTestDir::new("env-file-wins");
+        let cfg_file = dir.path().join(".revue.yaml");
+        std::fs::write(
+            &cfg_file,
+            r#"
+forge:
+  type: forgejo
+  url: "https://git.file.example"
+  github_token: "file-gh-token"
+  forgejo_token: "file-fj-token"
+  webhook_secret: "file-webhook-secret"
+server:
+  api_key: "file-api-key"
+"#,
+        )
+        .unwrap();
+
+        let cfg = RevueConfig::load_from_path_with_env(&cfg_file, |key| match key {
+            "FORGEJO_URL" => Some("https://git.env.example".to_string()),
+            "GITHUB_TOKEN" => Some("env-gh-token".to_string()),
+            "FORGEJO_TOKEN" => Some("env-fj-token".to_string()),
+            "REVUE_WEBHOOK_SECRET" => Some("env-webhook-secret".to_string()),
+            "REVUE_API_KEY" => Some("env-api-key".to_string()),
+            _ => None,
+        })
+        .unwrap();
+
+        assert_eq!(cfg.forge.url, "https://git.file.example");
+        assert_eq!(cfg.forge.github_token.as_deref(), Some("file-gh-token"));
+        assert_eq!(cfg.forge.forgejo_token.as_deref(), Some("file-fj-token"));
+        assert_eq!(
+            cfg.forge.webhook_secret.as_deref(),
+            Some("file-webhook-secret")
+        );
+        assert_eq!(cfg.server.api_key.as_deref(), Some("file-api-key"));
+    }
+
+    #[test]
+    fn load_from_path_falls_back_to_env_when_file_values_omitted_or_blank() {
+        let dir = TempTestDir::new("env-fallback");
+        let cfg_file = dir.path().join(".revue.yaml");
+        std::fs::write(
+            &cfg_file,
+            r#"
+forge:
+  type: forgejo
+  url: "   "
+server:
+  bind: "127.0.0.1:8383"
+"#,
+        )
+        .unwrap();
+
+        let cfg = RevueConfig::load_from_path_with_env(&cfg_file, |key| match key {
+            "FORGEJO_URL" => Some("https://git.env.example".to_string()),
+            "GITHUB_TOKEN" => Some("env-gh-token".to_string()),
+            "FORGEJO_TOKEN" => Some("env-fj-token".to_string()),
+            "REVUE_WEBHOOK_SECRET" => Some("env-webhook-secret".to_string()),
+            "REVUE_API_KEY" => Some("env-api-key".to_string()),
+            _ => None,
+        })
+        .unwrap();
+
+        assert_eq!(cfg.forge.url, "https://git.env.example");
+        assert_eq!(cfg.forge.github_token.as_deref(), Some("env-gh-token"));
+        assert_eq!(cfg.forge.forgejo_token.as_deref(), Some("env-fj-token"));
+        assert_eq!(
+            cfg.forge.webhook_secret.as_deref(),
+            Some("env-webhook-secret")
+        );
+        assert_eq!(cfg.server.api_key.as_deref(), Some("env-api-key"));
+
+        let unset = RevueConfig::load_from_path_with_env(&cfg_file, |_| None).unwrap();
+        assert_eq!(unset.forge.url, "   ");
+        assert_eq!(unset.forge.github_token, None);
+        assert_eq!(unset.forge.forgejo_token, None);
+        assert_eq!(unset.forge.webhook_secret, None);
+        assert_eq!(unset.server.api_key, None);
+    }
+
+    #[test]
+    fn find_and_load_in_respects_candidate_precedence() {
+        // 1. Empty directory falls back to built-in defaults.
+        let empty = TempTestDir::new("cand-empty");
+        let default_cfg = RevueConfig::find_and_load_in(empty.path(), None).unwrap();
+        assert_eq!(default_cfg.review.language, "en-GB");
+        assert_eq!(default_cfg.review.min_severity, "warning");
+
+        // 2. Legacy .coderabbit.yaml loads when no native file is present.
+        let legacy_only = TempTestDir::new("cand-legacy");
+        std::fs::write(
+            legacy_only.path().join(".coderabbit.yaml"),
+            "language: de-DE\ntone_instructions: \"Legacy tone\"\n",
+        )
+        .unwrap();
+        let legacy_cfg = RevueConfig::find_and_load_in(legacy_only.path(), None).unwrap();
+        assert_eq!(legacy_cfg.review.language, "de-DE");
+        assert_eq!(legacy_cfg.review.tone, "Legacy tone");
+
+        // 3. .revue.yaml takes precedence over revue.yaml and .coderabbit.yaml.
+        let precedence = TempTestDir::new("cand-precedence");
+        std::fs::write(
+            precedence.path().join(".coderabbit.yaml"),
+            "language: de-DE\n",
+        )
+        .unwrap();
+        std::fs::write(
+            precedence.path().join("revue.yaml"),
+            "review:\n  language: fr-FR\n",
+        )
+        .unwrap();
+        let from_revue_yaml = RevueConfig::find_and_load_in(precedence.path(), None).unwrap();
+        assert_eq!(from_revue_yaml.review.language, "fr-FR");
+
+        std::fs::write(
+            precedence.path().join(".revue.yaml"),
+            "review:\n  language: en-US\n",
+        )
+        .unwrap();
+        let from_dot_revue = RevueConfig::find_and_load_in(precedence.path(), None).unwrap();
+        assert_eq!(from_dot_revue.review.language, "en-US");
     }
 }
