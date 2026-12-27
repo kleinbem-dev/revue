@@ -234,4 +234,3 @@ pub(super) fn clean_glob(pattern: &str) -> String {
 pub(super) fn sanitize_header_path(path: &str) -> String {
     path.replace(['\r', '\n'], " ")
 }
-

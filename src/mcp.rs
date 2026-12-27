@@ -1,5 +1,5 @@
 use crate::config::RevueConfig;
-use crate::reviewer::review_diff_content;
+use crate::reviewer::{ReviewOutput, review_diff_content};
 use anyhow::Result;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -70,6 +70,78 @@ impl Drop for ResponseGuard {
     }
 }
 
+fn tool_error(message: impl Into<String>) -> Value {
+    json!({
+        "content": [{
+            "type": "text",
+            "text": message.into()
+        }],
+        "isError": true
+    })
+}
+
+fn initialize_result() -> Value {
+    json!({
+        "protocolVersion": "2024-11-05",
+        "capabilities": {
+            "tools": {}
+        },
+        "serverInfo": {
+            "name": "revue",
+            "version": env!("CARGO_PKG_VERSION")
+        }
+    })
+}
+
+fn tools_list_result() -> Value {
+    json!({
+        "tools": [
+            {
+                "name": "revue_inspect",
+                "description": "Run Revue two-pass code review (Detective + Judge) on a unified git diff. Returns structured findings, severity, lines, and suggested fixes.",
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {
+                        "diff": {
+                            "type": "string",
+                            "description": "The git diff text (e.g. from `git diff` or `git show`)"
+                        }
+                    },
+                    "required": ["diff"]
+                }
+            },
+            {
+                "name": "revue_rules",
+                "description": "List the active code review rules, architectural bounds, and conventions configured in Revue.",
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {}
+                }
+            }
+        ]
+    })
+}
+
+fn format_inspect_result(outcome: Result<(ReviewOutput, String)>) -> Value {
+    match outcome {
+        Ok((output, provider_used)) => {
+            let result_json = json!({
+                "provider_used": provider_used,
+                "summary": output.summary,
+                "findings_count": output.issues.len(),
+                "findings": output.issues
+            });
+            json!({
+                "content": [{
+                    "type": "text",
+                    "text": serde_json::to_string_pretty(&result_json).unwrap_or_default()
+                }]
+            })
+        }
+        Err(e) => tool_error(format!("Review failed: {}", e)),
+    }
+}
+
 fn handle_revue_rules(config_path: Option<&str>) -> Value {
     match RevueConfig::find_and_load(config_path) {
         Ok(cfg) => {
@@ -88,14 +160,90 @@ fn handle_revue_rules(config_path: Option<&str>) -> Value {
                 }]
             })
         }
-        Err(e) => json!({
-            "content": [{
-                "type": "text",
-                "text": format!("Failed to load configuration: {}", e)
-            }],
-            "isError": true
-        }),
+        Err(e) => tool_error(format!("Failed to load configuration: {}", e)),
     }
+}
+
+#[derive(Debug, PartialEq)]
+enum DispatchOutcome {
+    Reply(Value),
+    Error { code: i64, message: String },
+    SpawnInspect { diff: String },
+    Ignore,
+}
+
+fn handle_revue_inspect_args(args: &Value, in_flight_count: usize) -> DispatchOutcome {
+    let diff = args
+        .get("diff")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .to_string();
+    if diff.trim().is_empty() {
+        return DispatchOutcome::Reply(tool_error("Error: 'diff' argument cannot be empty."));
+    }
+    if in_flight_count >= MAX_IN_FLIGHT_MCP_REVIEWS {
+        return DispatchOutcome::Reply(tool_error(
+            "Error: too many concurrent review requests in flight; retry shortly.",
+        ));
+    }
+    DispatchOutcome::SpawnInspect { diff }
+}
+
+fn dispatch_tool_call(
+    params: Option<Value>,
+    config_path: Option<&str>,
+    in_flight_count: usize,
+) -> DispatchOutcome {
+    let params = params.unwrap_or(Value::Null);
+    let tool_name = params.get("name").and_then(|v| v.as_str()).unwrap_or("");
+    let args = params.get("arguments").unwrap_or(&Value::Null);
+
+    match tool_name {
+        "revue_inspect" => handle_revue_inspect_args(args, in_flight_count),
+        "revue_rules" => DispatchOutcome::Reply(handle_revue_rules(config_path)),
+        _ => DispatchOutcome::Reply(tool_error(format!("Unknown tool: {}", tool_name))),
+    }
+}
+
+fn dispatch_method(
+    req: JsonRpcRequest,
+    config_path: Option<&str>,
+    in_flight_count: usize,
+) -> DispatchOutcome {
+    let id = req.id.unwrap_or(Value::Null);
+    match req.method.as_str() {
+        "initialize" => DispatchOutcome::Reply(initialize_result()),
+        "notifications/initialized" | "initialized" => DispatchOutcome::Ignore,
+        "ping" => DispatchOutcome::Reply(json!({})),
+        "tools/list" => DispatchOutcome::Reply(tools_list_result()),
+        "tools/call" => dispatch_tool_call(req.params, config_path, in_flight_count),
+        method if !id.is_null() => DispatchOutcome::Error {
+            code: -32601,
+            message: format!("Method not found: {}", method),
+        },
+        _ => DispatchOutcome::Ignore,
+    }
+}
+
+fn spawn_inspect_task(
+    in_flight: &mut JoinSet<()>,
+    permit: mpsc::OwnedPermit<String>,
+    sem: Arc<Semaphore>,
+    req_id: Value,
+    diff: String,
+    config_path: Option<String>,
+) {
+    in_flight.spawn(async move {
+        let guard = ResponseGuard {
+            permit: Some(permit),
+            req_id: Some(req_id),
+        };
+        let Ok(_permit) = sem.acquire_owned().await else {
+            return;
+        };
+        let outcome = review_diff_content(&diff, config_path.as_deref()).await;
+        guard.send_result(format_inspect_result(outcome));
+    });
 }
 
 const STDOUT_QUEUE_CAPACITY: usize = 64;
@@ -166,173 +314,46 @@ pub async fn run_mcp_server(config_path: Option<&str>) -> Result<()> {
         };
 
         let id = req.id.clone().unwrap_or(Value::Null);
-
-        let resp_result: Option<Value> = match req.method.as_str() {
-            "initialize" => Some(json!({
-                "protocolVersion": "2024-11-05",
-                "capabilities": {
-                    "tools": {}
-                },
-                "serverInfo": {
-                    "name": "revue",
-                    "version": env!("CARGO_PKG_VERSION")
-                }
-            })),
-
-            "notifications/initialized" | "initialized" => {
-                // Notifications don't get a response
-                continue;
-            }
-
-            "ping" => Some(json!({})),
-
-            "tools/list" => Some(json!({
-                "tools": [
-                    {
-                        "name": "revue_inspect",
-                        "description": "Run Revue two-pass code review (Detective + Judge) on a unified git diff. Returns structured findings, severity, lines, and suggested fixes.",
-                        "inputSchema": {
-                            "type": "object",
-                            "properties": {
-                                "diff": {
-                                    "type": "string",
-                                    "description": "The git diff text (e.g. from `git diff` or `git show`)"
-                                }
-                            },
-                            "required": ["diff"]
-                        }
-                    },
-                    {
-                        "name": "revue_rules",
-                        "description": "List the active code review rules, architectural bounds, and conventions configured in Revue.",
-                        "inputSchema": {
-                            "type": "object",
-                            "properties": {}
-                        }
-                    }
-                ]
-            })),
-
-            "tools/call" => {
-                let params = req.params.unwrap_or(Value::Null);
-                let tool_name = params.get("name").and_then(|v| v.as_str()).unwrap_or("");
-                let args = params.get("arguments").cloned().unwrap_or(Value::Null);
-
-                match tool_name {
-                    "revue_inspect" => {
-                        let diff_str = args
-                            .get("diff")
-                            .and_then(|v| v.as_str())
-                            .unwrap_or("")
-                            .to_string();
-                        if diff_str.trim().is_empty() {
-                            Some(json!({
-                                "content": [{
-                                    "type": "text",
-                                    "text": "Error: 'diff' argument cannot be empty."
-                                }],
-                                "isError": true
-                            }))
-                        } else if in_flight.len() >= MAX_IN_FLIGHT_MCP_REVIEWS {
-                            Some(json!({
-                                "content": [{
-                                    "type": "text",
-                                    "text": "Error: too many concurrent review requests in flight; retry shortly."
-                                }],
-                                "isError": true
-                            }))
-                        } else {
-                            // Reserve a bounded stdout slot up front so even a panic Drop guard can
-                            // deliver an error response without awaiting or allocating unboundedly.
-                            let Ok(permit) = out_tx.clone().reserve_owned().await else {
-                                in_flight.abort_all();
-                                break;
-                            };
-                            let cfg_path = owned_config_path.clone();
-                            let req_id = id.clone();
-                            let sem = review_semaphore.clone();
-                            in_flight.spawn(async move {
-                                let guard = ResponseGuard {
-                                    permit: Some(permit),
-                                    req_id: Some(req_id),
-                                };
-                                let Ok(_permit) = sem.acquire_owned().await else {
-                                    return;
-                                };
-                                let result = match review_diff_content(&diff_str, cfg_path.as_deref())
-                                    .await
-                                {
-                                    Ok((output, provider_used)) => {
-                                        let result_json = json!({
-                                            "provider_used": provider_used,
-                                            "summary": output.summary,
-                                            "findings_count": output.issues.len(),
-                                            "findings": output.issues
-                                        });
-                                        json!({
-                                            "content": [{
-                                                "type": "text",
-                                                "text": serde_json::to_string_pretty(&result_json).unwrap_or_default()
-                                            }]
-                                        })
-                                    }
-                                    Err(e) => json!({
-                                        "content": [{
-                                            "type": "text",
-                                            "text": format!("Review failed: {}", e)
-                                        }],
-                                        "isError": true
-                                    }),
-                                };
-                                guard.send_result(result);
-                            });
-                            None
-                        }
-                    }
-
-                    "revue_rules" => Some(handle_revue_rules(config_path)),
-
-                    _ => Some(json!({
-                        "content": [{
-                            "type": "text",
-                            "text": format!("Unknown tool: {}", tool_name)
-                        }],
-                        "isError": true
-                    })),
-                }
-            }
-
-            _ => {
-                if !id.is_null() {
-                    let err_resp = json!({
-                        "jsonrpc": "2.0",
-                        "id": id,
-                        "error": { "code": -32601, "message": format!("Method not found: {}", req.method) }
-                    });
-                    if out_tx.send(err_resp.to_string()).await.is_err() {
-                        in_flight.abort_all();
-                        break;
-                    }
-                }
-                continue;
-            }
-        };
-
-        if let Some(result) = resp_result {
-            let response = JsonRpcResponse {
+        let frame = match dispatch_method(req, config_path, in_flight.len()) {
+            DispatchOutcome::Ignore => None,
+            DispatchOutcome::Reply(result) => Some(serde_json::to_string(&JsonRpcResponse {
                 jsonrpc: "2.0",
                 id,
                 result: Some(result),
                 error: None,
-            };
-            if out_tx
-                .send(serde_json::to_string(&response)?)
-                .await
-                .is_err()
-            {
-                in_flight.abort_all();
-                break;
+            })?),
+            DispatchOutcome::Error { code, message } => {
+                Some(serde_json::to_string(&JsonRpcResponse {
+                    jsonrpc: "2.0",
+                    id,
+                    result: None,
+                    error: Some(json!({ "code": code, "message": message })),
+                })?)
             }
+            DispatchOutcome::SpawnInspect { diff } => {
+                // Reserve a bounded stdout slot up front so even a panic Drop guard can
+                // deliver an error response without awaiting or allocating unboundedly.
+                let Ok(permit) = out_tx.clone().reserve_owned().await else {
+                    in_flight.abort_all();
+                    break;
+                };
+                spawn_inspect_task(
+                    &mut in_flight,
+                    permit,
+                    review_semaphore.clone(),
+                    id,
+                    diff,
+                    owned_config_path.clone(),
+                );
+                None
+            }
+        };
+
+        if let Some(payload) = frame
+            && out_tx.send(payload).await.is_err()
+        {
+            in_flight.abort_all();
+            break;
         }
     }
 
@@ -360,18 +381,173 @@ mod tests {
     use super::*;
 
     #[test]
-    fn test_mcp_initialize_structure() {
-        let req_json = r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}"#;
-        let req: JsonRpcRequest = serde_json::from_str(req_json).unwrap();
-        assert_eq!(req.method, "initialize");
-        assert_eq!(req.id, Some(json!(1)));
+    fn test_mcp_initialize_and_notifications() {
+        let init_req: JsonRpcRequest =
+            serde_json::from_str(r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}"#)
+                .unwrap();
+        let DispatchOutcome::Reply(res) = dispatch_method(init_req, None, 0) else {
+            panic!("expected Reply for initialize");
+        };
+        assert_eq!(res["protocolVersion"], "2024-11-05");
+        assert_eq!(res["serverInfo"]["name"], "revue");
+
+        for notif in ["notifications/initialized", "initialized"] {
+            let req = JsonRpcRequest {
+                id: None,
+                method: notif.to_string(),
+                params: None,
+            };
+            assert_eq!(dispatch_method(req, None, 0), DispatchOutcome::Ignore);
+        }
+
+        let ping = JsonRpcRequest {
+            id: Some(json!(2)),
+            method: "ping".to_string(),
+            params: None,
+        };
+        assert_eq!(
+            dispatch_method(ping, None, 0),
+            DispatchOutcome::Reply(json!({}))
+        );
     }
 
     #[test]
-    fn test_mcp_tools_list_structure() {
-        let req_json = r#"{"jsonrpc":"2.0","id":2,"method":"tools/list"}"#;
-        let req: JsonRpcRequest = serde_json::from_str(req_json).unwrap();
-        assert_eq!(req.method, "tools/list");
+    fn test_mcp_tools_list_schema() {
+        let req = JsonRpcRequest {
+            id: Some(json!(2)),
+            method: "tools/list".to_string(),
+            params: None,
+        };
+        let DispatchOutcome::Reply(res) = dispatch_method(req, None, 0) else {
+            panic!("expected Reply for tools/list");
+        };
+        let tools = res["tools"].as_array().expect("tools array");
+        assert_eq!(tools.len(), 2);
+        assert_eq!(tools[0]["name"], "revue_inspect");
+        assert_eq!(tools[0]["inputSchema"]["required"], json!(["diff"]));
+        assert_eq!(
+            tools[0]["inputSchema"]["properties"]["diff"]["type"],
+            "string"
+        );
+        assert_eq!(tools[1]["name"], "revue_rules");
+    }
+
+    #[test]
+    fn test_revue_inspect_empty_diff_and_saturation_errors() {
+        for args in [json!({}), json!({"diff": ""}), json!({"diff": "   \n\t  "})] {
+            let req = JsonRpcRequest {
+                id: Some(json!(3)),
+                method: "tools/call".to_string(),
+                params: Some(json!({
+                    "name": "revue_inspect",
+                    "arguments": args
+                })),
+            };
+            let DispatchOutcome::Reply(res) = dispatch_method(req, None, 0) else {
+                panic!("expected Reply error for empty diff");
+            };
+            assert_eq!(res["isError"], true);
+            assert!(
+                res["content"][0]["text"]
+                    .as_str()
+                    .unwrap_or("")
+                    .contains("cannot be empty")
+            );
+        }
+
+        let saturated_req = JsonRpcRequest {
+            id: Some(json!(4)),
+            method: "tools/call".to_string(),
+            params: Some(json!({
+                "name": "revue_inspect",
+                "arguments": { "diff": "--- a/x\n+++ b/x\n+y\n" }
+            })),
+        };
+        let DispatchOutcome::Reply(sat_res) =
+            dispatch_method(saturated_req, None, MAX_IN_FLIGHT_MCP_REVIEWS)
+        else {
+            panic!("expected Reply saturation error");
+        };
+        assert_eq!(sat_res["isError"], true);
+        assert!(
+            sat_res["content"][0]["text"]
+                .as_str()
+                .unwrap_or("")
+                .contains("too many concurrent review requests")
+        );
+
+        let valid_req = JsonRpcRequest {
+            id: Some(json!(5)),
+            method: "tools/call".to_string(),
+            params: Some(json!({
+                "name": "revue_inspect",
+                "arguments": { "diff": "--- a/x\n+++ b/x\n+y\n" }
+            })),
+        };
+        assert_eq!(
+            dispatch_method(valid_req, None, MAX_IN_FLIGHT_MCP_REVIEWS - 1),
+            DispatchOutcome::SpawnInspect {
+                diff: "--- a/x\n+++ b/x\n+y\n".to_string()
+            }
+        );
+    }
+
+    #[test]
+    fn test_unknown_tool_and_unknown_method_responses() {
+        let unknown_tool = JsonRpcRequest {
+            id: Some(json!(6)),
+            method: "tools/call".to_string(),
+            params: Some(json!({ "name": "nonexistent_tool", "arguments": {} })),
+        };
+        let DispatchOutcome::Reply(res) = dispatch_method(unknown_tool, None, 0) else {
+            panic!("expected Reply for unknown tool");
+        };
+        assert_eq!(res["isError"], true);
+        assert_eq!(res["content"][0]["text"], "Unknown tool: nonexistent_tool");
+
+        let unknown_method = JsonRpcRequest {
+            id: Some(json!(7)),
+            method: "custom/unknown".to_string(),
+            params: None,
+        };
+        assert_eq!(
+            dispatch_method(unknown_method, None, 0),
+            DispatchOutcome::Error {
+                code: -32601,
+                message: "Method not found: custom/unknown".to_string(),
+            }
+        );
+
+        let unknown_notification = JsonRpcRequest {
+            id: None,
+            method: "custom/notify".to_string(),
+            params: None,
+        };
+        assert_eq!(
+            dispatch_method(unknown_notification, None, 0),
+            DispatchOutcome::Ignore
+        );
+    }
+
+    #[test]
+    fn test_format_inspect_result_success_and_error() {
+        let ok = format_inspect_result(Ok((
+            ReviewOutput {
+                summary: "Clean diff".to_string(),
+                issues: Vec::new(),
+            },
+            "ollama".to_string(),
+        )));
+        assert!(ok.get("isError").is_none());
+        let parsed: Value = serde_json::from_str(ok["content"][0]["text"].as_str().unwrap())
+            .expect("pretty JSON text");
+        assert_eq!(parsed["provider_used"], "ollama");
+        assert_eq!(parsed["summary"], "Clean diff");
+        assert_eq!(parsed["findings_count"], 0);
+
+        let err = format_inspect_result(Err(anyhow::anyhow!("provider offline")));
+        assert_eq!(err["isError"], true);
+        assert_eq!(err["content"][0]["text"], "Review failed: provider offline");
     }
 
     #[test]
