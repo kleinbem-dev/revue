@@ -136,15 +136,15 @@ pub async fn run_daemon(
         .filter(|s| non_blank(s))
         .map(str::to_string)
         .or_else(|| {
+            std::env::var("REVUE_WEBHOOK_SECRET")
+                .ok()
+                .filter(|s| non_blank(s))
+        })
+        .or_else(|| {
             loaded_cfg
                 .forge
                 .webhook_secret
                 .clone()
-                .filter(|s| non_blank(s))
-        })
-        .or_else(|| {
-            std::env::var("REVUE_WEBHOOK_SECRET")
-                .ok()
                 .filter(|s| non_blank(s))
         });
 
@@ -165,8 +165,8 @@ pub async fn run_daemon(
     let resolved_api_key = api_key
         .filter(|k| non_blank(k))
         .map(str::to_string)
-        .or_else(|| loaded_cfg.server.api_key.clone().filter(|k| non_blank(k)))
-        .or_else(|| std::env::var("REVUE_API_KEY").ok().filter(|k| non_blank(k)));
+        .or_else(|| std::env::var("REVUE_API_KEY").ok().filter(|k| non_blank(k)))
+        .or_else(|| loaded_cfg.server.api_key.clone().filter(|k| non_blank(k)));
 
     if resolved_api_key.is_some() {
         info!("API authentication is ENABLED (valid API key required for protected /api routes)");
