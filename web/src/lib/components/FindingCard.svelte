@@ -141,15 +141,28 @@ Please review this file, apply the recommended fix or architectural adjustment, 
 					commit: true
 				})
 			});
-			const data = await res.json();
-			if (res.ok && data.success) {
+			const raw = await res.text();
+			let data: {
+				success?: boolean;
+				rule_id?: string;
+				yaml?: string;
+				saved_path?: string;
+				error?: string;
+			} | null = null;
+			try {
+				data = raw ? JSON.parse(raw) : null;
+			} catch {
+				// Non-JSON response body (e.g. proxy error page)
+			}
+			if (res.ok && data?.success && data.rule_id && data.yaml) {
 				synthesizedRule = {
 					id: data.rule_id,
 					yaml: data.yaml,
 					path: data.saved_path
 				};
 			} else {
-				synthesizeError = data.error || 'Failed to synthesize valid Semgrep rule';
+				synthesizeError =
+					data?.error || raw || `Failed to synthesize valid Semgrep rule (HTTP ${res.status})`;
 			}
 		} catch (e) {
 			synthesizeError = e instanceof Error ? e.message : 'Network error synthesizing rule';
