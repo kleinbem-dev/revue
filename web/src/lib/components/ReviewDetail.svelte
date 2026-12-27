@@ -26,7 +26,7 @@
 			.filter((f): f is Finding => Boolean(f))
 			.map((finding, index) => ({
 				finding,
-				findingKey: `${finding.file}:${finding.line}:${finding.title}:${index}`
+				findingKey: `${review.id}:${finding.file}:${finding.line}:${finding.title}:${index}`
 			}))
 	);
 
@@ -188,11 +188,15 @@
 							No findings matching this filter. Clean diff! ✨
 						{/if}
 					</div>
-				{:else}
-					{#each filteredFindings as { finding, findingKey } (findingKey)}
-						<FindingCard {finding} reviewId={review.id} repo={review.repo} />
-					{/each}
 				{/if}
+				{#each indexedFindings as { finding, findingKey } (findingKey)}
+					<div
+						class="finding-slot"
+						hidden={filter !== 'all' && severityBucket(finding.severity) !== filter}
+					>
+						<FindingCard {finding} reviewId={review.id} repo={review.repo} />
+					</div>
+				{/each}
 			</div>
 		</section>
 	</div>
@@ -460,6 +464,10 @@
 		display: flex;
 		flex-direction: column;
 		gap: 1.15rem;
+	}
+
+	.finding-slot[hidden] {
+		display: none;
 	}
 
 	.empty-state {
