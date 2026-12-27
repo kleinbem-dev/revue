@@ -136,11 +136,19 @@ fn libpq_has_credential_key(input: &str) -> bool {
                 }
             }
         } else {
+            let mut escaped = false;
             while let Some(&c) = chars.peek() {
-                if c.is_whitespace() {
+                if escaped {
+                    escaped = false;
+                    chars.next();
+                } else if c == '\\' {
+                    escaped = true;
+                    chars.next();
+                } else if c.is_whitespace() {
                     break;
+                } else {
+                    chars.next();
                 }
-                chars.next();
             }
         }
     }
@@ -753,6 +761,9 @@ mod tests {
         ));
         assert!(url_has_credentials("host=db.internal sslpassword = secret"));
         assert!(url_has_credentials("host=db.internal pgpassword=secret"));
+        assert!(url_has_credentials(
+            r"host=my\ host password=secret dbname=revue"
+        ));
 
         // Non-credential URLs (including SQLite paths containing '@') stay allowed.
         assert!(!url_has_credentials(
