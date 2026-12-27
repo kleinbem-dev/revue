@@ -1,11 +1,14 @@
 //! Runs the provider CLIs and Semgrep with less than the daemon: they read untrusted pull
 //! request content, so a prompt-injected child must not reach revue's own secrets.
 //!
-//! Every child loses revue's secrets from its environment. On Linux, Landlock also hides
-//! the GitHub App key, the database and the other CLI's login, and blocks ptrace and
-//! `/proc/<pid>/environ` reads of the daemon. `REVUE_CLI_SANDBOX` picks the mode:
-//! unset or `auto` (Landlock where the kernel has it), `required` (fail without it) or
-//! `off`. `REVUE_SANDBOX_HIDE` adds colon-separated paths to hide.
+//! Every child loses revue's secrets from its environment. On Linux, `harden_process`
+//! sets `PR_SET_DUMPABLE=0` on the daemon (restricting `/proc/<pid>/{environ,mem,fd}`
+//! and ptrace to root), and Landlock hides the GitHub App key, configured secret files,
+//! the database, and the other CLI's login while keeping `/proc` accessible so spawned
+//! CLIs and their grandchildren can read `/proc/self/{exe,fd,status,maps}`.
+//! `REVUE_CLI_SANDBOX` picks the mode: unset or `auto` (Landlock where the kernel has
+//! it), `required` (fail without it) or `off`. `REVUE_SANDBOX_HIDE` adds colon-separated
+//! paths to hide.
 
 use anyhow::Result;
 use std::path::{Path, PathBuf};
@@ -28,7 +31,9 @@ const DAEMON_SECRETS: &[&str] = &[
     "GH_TOKEN",
     "FORGEJO_TOKEN",
     "REVUE_WEBHOOK_SECRET",
+    "REVUE_WEBHOOK_SECRET_FILE",
     "REVUE_API_KEY",
+    "REVUE_API_KEY_FILE",
     "DATABASE_URL",
     "OPENAI_API_KEY",
 ];
@@ -146,6 +151,57 @@ pub fn set_config_path(path: Option<&str>) {
     let _ = CONFIG_PATH.set(path.map(PathBuf::from));
 }
 
+static EXTRA_HIDDEN_PATHS: std::sync::Mutex<Vec<PathBuf>> = std::sync::Mutex::new(Vec::new());
+
+/// Records an additional secret file or directory (such as `--webhook-secret-file` or
+/// `--api-key-file`) that Landlock must hide from confined children.
+///
+/// Stores both the configured path (anchored to `current_dir` if relative, so symlinks
+/// are re-resolved on every child spawn if rotated) and its current canonical target.
+pub fn add_hidden_path(path: impl AsRef<Path>) {
+    let raw = path.as_ref();
+    let configured = if raw.is_absolute() {
+        raw.to_path_buf()
+    } else if let Ok(cwd) = std::env::current_dir() {
+        cwd.join(raw)
+    } else {
+        raw.to_path_buf()
+    };
+    let resolved = real_path(&configured);
+    let mut paths = EXTRA_HIDDEN_PATHS
+        .lock()
+        .expect("sandbox hidden paths lock poisoned");
+    if !paths.contains(&configured) {
+        paths.push(configured);
+    }
+    if let Some(target) = resolved
+        && !paths.contains(&target)
+    {
+        paths.push(target);
+    }
+}
+
+/// Hardens the current process against same-UID `/proc/<pid>/{environ,mem,fd}` reads,
+/// ptrace attachment, and core dumps.
+///
+/// On Linux, clears the dumpable flag (`PR_SET_DUMPABLE = 0`), which makes sensitive
+/// `/proc/<pid>/*` entries root-owned even when Landlock is disabled or unavailable.
+///
+/// # Errors
+/// Returns an OS error if `prctl(PR_SET_DUMPABLE, 0)` fails on Linux.
+pub fn harden_process() -> Result<()> {
+    #[cfg(target_os = "linux")]
+    {
+        // SAFETY: `prctl(PR_SET_DUMPABLE, 0, ...)` toggles a process-wide kernel flag
+        // and takes no pointers.
+        let rc = unsafe { libc::prctl(libc::PR_SET_DUMPABLE, 0, 0, 0, 0) };
+        if rc != 0 {
+            return Err(std::io::Error::last_os_error().into());
+        }
+    }
+    Ok(())
+}
+
 /// Config files a child must not read: the explicit one, else those revue would discover.
 fn config_paths() -> Vec<PathBuf> {
     if let Some(Some(path)) = CONFIG_PATH.get() {
@@ -200,9 +256,22 @@ fn hidden_paths(tool: Tool) -> Vec<PathBuf> {
             .filter(|v| !v.is_empty())
     };
     let mut paths = Vec::new();
-    if let Some(key) = env_path("GITHUB_APP_PRIVATE_KEY_FILE") {
-        paths.push(PathBuf::from(key));
+    for var in [
+        "GITHUB_APP_PRIVATE_KEY_FILE",
+        "REVUE_WEBHOOK_SECRET_FILE",
+        "REVUE_API_KEY_FILE",
+    ] {
+        if let Some(key) = env_path(var) {
+            paths.push(PathBuf::from(key));
+        }
     }
+    paths.extend(
+        EXTRA_HIDDEN_PATHS
+            .lock()
+            .expect("sandbox hidden paths lock poisoned")
+            .iter()
+            .cloned(),
+    );
     if let Some(key) = env_path("GITHUB_APP_PRIVATE_KEY").filter(|k| !k.contains("-----BEGIN")) {
         paths.push(PathBuf::from(key));
     }
@@ -310,6 +379,13 @@ mod landlock {
     use tokio::process::Command;
 
     /// Returns `false` when the kernel has no Landlock and `cmd` runs unconfined.
+    ///
+    /// `/proc` remains allowed as a subtree because Landlock is an inode/path allowlist
+    /// that cannot match future child/grandchild PIDs; splitting `/proc` denies
+    /// `/proc/self/{status,maps}` to spawned CLIs and their subprocesses. Daemon secrets
+    /// are protected instead by keeping them off the command line (env vars or hidden
+    /// `*-file` paths) and blocking `/proc/<pid>/environ` via both `PR_SET_DUMPABLE=0`
+    /// and Landlock's cross-domain ptrace restriction.
     pub fn confine(cmd: &mut Command, hidden: &[PathBuf]) -> Result<bool> {
         let access = AccessFs::from_all(ABI::V5);
         let allowed = super::allowed_paths(Path::new("/"), hidden);
@@ -521,5 +597,83 @@ mod tests {
             return;
         };
         assert!(!String::from_utf8_lossy(&out.stdout).contains("LEAKED"));
+    }
+
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn landlock_allows_proc_self_for_child_and_grandchild() {
+        let dir = crate::providers::cli::EmptyDir::new("revue-sandbox-proc").unwrap();
+        let root = std::fs::canonicalize(dir.path()).unwrap();
+        let secret = root.join("webhook-secret");
+        std::fs::write(&secret, "TOPSECRET").unwrap();
+
+        let script = format!(
+            "echo SECRET:$(cat '{}' >/dev/null 2>&1 && echo LEAKED || echo DENIED); \
+             echo CHILD_EXE:$(readlink /proc/self/exe >/dev/null 2>&1 && echo OK || echo FAIL); \
+             echo CHILD_STATUS:$(cat /proc/self/status >/dev/null 2>&1 && echo OK || echo FAIL); \
+             echo CHILD_FD:$(test -d /proc/self/fd && echo OK || echo FAIL); \
+             sh -c 'echo GRANDCHILD_EXE:$(readlink /proc/self/exe >/dev/null 2>&1 && echo OK || echo FAIL); \
+                    echo GRANDCHILD_STATUS:$(cat /proc/self/status >/dev/null 2>&1 && echo OK || echo FAIL); \
+                    echo GRANDCHILD_MAPS:$(cat /proc/self/maps >/dev/null 2>&1 && echo OK || echo FAIL); \
+                    echo GRANDCHILD_FD:$(test -d /proc/self/fd && echo OK || echo FAIL)'",
+            secret.display()
+        );
+        let Some(out) = sandboxed_sh(&script, std::slice::from_ref(&secret)).await else {
+            return;
+        };
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        assert!(stdout.contains("SECRET:DENIED"), "{stdout}");
+        assert!(stdout.contains("CHILD_EXE:OK"), "{stdout}");
+        assert!(stdout.contains("CHILD_STATUS:OK"), "{stdout}");
+        assert!(stdout.contains("CHILD_FD:OK"), "{stdout}");
+        assert!(stdout.contains("GRANDCHILD_EXE:OK"), "{stdout}");
+        assert!(stdout.contains("GRANDCHILD_STATUS:OK"), "{stdout}");
+        assert!(stdout.contains("GRANDCHILD_MAPS:OK"), "{stdout}");
+        assert!(stdout.contains("GRANDCHILD_FD:OK"), "{stdout}");
+    }
+
+    #[test]
+    fn add_hidden_path_registers_secret_files_and_tracks_symlink_rotation() {
+        let dir = crate::providers::cli::EmptyDir::new("revue-sandbox-extra").unwrap();
+        let target_a = dir.path().join("api-key-a");
+        let target_b = dir.path().join("api-key-b");
+        std::fs::write(&target_a, "secret-a").unwrap();
+        std::fs::write(&target_b, "secret-b").unwrap();
+        let canonical_a = std::fs::canonicalize(&target_a).unwrap();
+        let canonical_b = std::fs::canonicalize(&target_b).unwrap();
+
+        let link = dir.path().join("api-key-link");
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(&target_a, &link).unwrap();
+        #[cfg(not(unix))]
+        std::fs::copy(&target_a, &link).unwrap();
+
+        add_hidden_path(&link);
+        let paths_before = hidden_paths(Tool::Claude);
+        assert!(
+            paths_before.contains(&canonical_a),
+            "expected {canonical_a:?} in {paths_before:?}"
+        );
+
+        #[cfg(unix)]
+        {
+            std::fs::remove_file(&link).unwrap();
+            std::os::unix::fs::symlink(&target_b, &link).unwrap();
+            let paths_after = hidden_paths(Tool::Claude);
+            assert!(
+                paths_after.contains(&canonical_a) && paths_after.contains(&canonical_b),
+                "expected both {canonical_a:?} and {canonical_b:?} in {paths_after:?}"
+            );
+        }
+
+        let configured = if link.is_absolute() {
+            link.clone()
+        } else {
+            std::env::current_dir().unwrap().join(&link)
+        };
+        EXTRA_HIDDEN_PATHS
+            .lock()
+            .unwrap()
+            .retain(|p| p != &configured && p != &canonical_a && p != &canonical_b);
     }
 }

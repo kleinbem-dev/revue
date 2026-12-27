@@ -185,3 +185,162 @@ review:
     assert!(output.status.success());
     let _ = std::fs::remove_dir_all(dir);
 }
+
+#[test]
+fn daemon_rejects_secrets_on_command_line() {
+    let bin = env!("CARGO_BIN_EXE_revue");
+
+    for args in [
+        &["daemon", "--api-key", "super-secret"][..],
+        &["daemon", "--webhook-secret", "super-secret"][..],
+    ] {
+        let out = Command::new(bin).args(args).output().unwrap();
+        assert!(
+            !out.status.success(),
+            "expected failure for args {args:?}, got success"
+        );
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(
+            stderr.contains("unexpected argument"),
+            "expected clap argument-parser error for {args:?}, got: {stderr}"
+        );
+    }
+
+    let db_out = Command::new(bin)
+        .args([
+            "daemon",
+            "--database-url",
+            "postgres://revue:super-secret@127.0.0.1:5432/revue",
+        ])
+        .output()
+        .unwrap();
+    assert!(!db_out.status.success());
+    let db_stderr = String::from_utf8_lossy(&db_out.stderr);
+    assert!(
+        db_stderr.contains("Refusing credential-bearing --database-url")
+            && db_stderr.contains("DATABASE_URL"),
+        "expected credential-rejection message, got: {db_stderr}"
+    );
+}
+
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn daemon_sets_non_dumpable_and_loads_secret_files() {
+    use std::io::ErrorKind;
+    use std::net::TcpListener;
+    use std::os::unix::fs::MetadataExt;
+    use std::time::{Duration, Instant};
+
+    struct DaemonGuard {
+        child: std::process::Child,
+        dir: std::path::PathBuf,
+    }
+    impl Drop for DaemonGuard {
+        fn drop(&mut self) {
+            let _ = self.child.kill();
+            let _ = self.child.wait();
+            let _ = std::fs::remove_dir_all(&self.dir);
+        }
+    }
+
+    let bin = env!("CARGO_BIN_EXE_revue");
+    let dir = temp_test_dir("daemon-hardening");
+    let api_key_file = dir.join("api-key");
+    let webhook_secret_file = dir.join("webhook-secret");
+    let api_key_val = "api-key-99";
+    let webhook_val = "wh-secret-99";
+    std::fs::write(&api_key_file, format!("{api_key_val}\n")).unwrap();
+    std::fs::write(&webhook_secret_file, format!("{webhook_val}\n")).unwrap();
+
+    // Pick a free loopback port.
+    let probe = TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = probe.local_addr().unwrap();
+    drop(probe);
+
+    let db_url = format!("sqlite://{}/revue.db?mode=rwc", dir.display());
+    let child = Command::new(bin)
+        .args([
+            "daemon",
+            "--listen",
+            &addr.to_string(),
+            "--api-key-file",
+            api_key_file.to_str().unwrap(),
+            "--webhook-secret-file",
+            webhook_secret_file.to_str().unwrap(),
+            "--database-url",
+            &db_url,
+        ])
+        .env("REVUE_API_KEY", "env-secret-must-not-leak")
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    let mut daemon = DaemonGuard { child, dir };
+    let pid = daemon.child.id();
+
+    // Wait for the daemon HTTP listener to come up.
+    let client = reqwest::Client::new();
+    let base = format!("http://{addr}");
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        if let Ok(resp) = client.get(format!("{base}/health")).send().await
+            && resp.status().is_success()
+        {
+            break;
+        }
+        if let Some(status) = daemon.child.try_wait().unwrap() {
+            panic!("daemon exited unexpectedly before becoming healthy: {status}");
+        }
+        assert!(
+            Instant::now() < deadline,
+            "daemon did not become healthy in time"
+        );
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+
+    // 1. /proc/<daemon-pid>/cmdline must not contain any secret value.
+    let cmdline = std::fs::read(format!("/proc/{pid}/cmdline")).unwrap();
+    let cmdline_str = String::from_utf8_lossy(&cmdline);
+    assert!(
+        !cmdline_str.contains(api_key_val) && !cmdline_str.contains(webhook_val),
+        "secret leaked into /proc/{pid}/cmdline: {cmdline_str:?}"
+    );
+
+    // 2. PR_SET_DUMPABLE=0 makes /proc/<daemon-pid>/environ root-owned (or overflowuid
+    //    in unmapped user namespaces) and unreadable to non-root same-UID peers.
+    let environ_path = format!("/proc/{pid}/environ");
+    let environ_meta = std::fs::metadata(&environ_path).unwrap();
+    let self_uid = std::fs::metadata("/proc/self").unwrap().uid();
+    if self_uid != 0 {
+        assert_ne!(
+            environ_meta.uid(),
+            self_uid,
+            "non-dumpable daemon environ must not be owned by the caller UID"
+        );
+        let env_err = std::fs::read(&environ_path)
+            .expect_err("non-dumpable daemon environ must not be readable");
+        assert_eq!(env_err.kind(), ErrorKind::PermissionDenied, "{env_err}");
+    } else {
+        assert_eq!(
+            environ_meta.uid(),
+            0,
+            "non-dumpable daemon environ must be root-owned"
+        );
+    }
+
+    // 3. The key loaded from --api-key-file enforces auth on /api/reviews.
+    let unauth = client
+        .get(format!("{base}/api/reviews"))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(unauth.status(), 401);
+
+    let authed = client
+        .get(format!("{base}/api/reviews"))
+        .header("x-revue-key", api_key_val)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(authed.status(), 200);
+}
