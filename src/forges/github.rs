@@ -611,13 +611,17 @@ mod tests {
             .unwrap_or(0);
         while buf.len() < header_end + content_len {
             let n = stream.read(&mut chunk).await.expect("read request body");
-            if n == 0 {
-                break;
-            }
+            assert!(
+                n > 0,
+                "unexpected EOF while reading HTTP request body: got {} of {} bytes",
+                buf.len() - header_end,
+                content_len
+            );
             buf.extend_from_slice(&chunk[..n]);
         }
 
-        let body = String::from_utf8_lossy(&buf[header_end..header_end + content_len]).to_string();
+        let body_end = (header_end + content_len).min(buf.len());
+        let body = String::from_utf8_lossy(&buf[header_end..body_end]).to_string();
         RecordedRequest {
             method,
             path,
