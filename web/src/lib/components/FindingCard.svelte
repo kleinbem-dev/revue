@@ -298,7 +298,9 @@ Please review this file, apply the recommended fix or architectural adjustment, 
 			</div>
 			<pre class="rule-yaml"><code>{synthesizedRule.yaml}</code></pre>
 		</div>
-	{:else if synthesizeError}
+	{/if}
+
+	{#if synthesizeError}
 		<div class="synthesized-error-box" role="alert">
 			<span>⚠️ {synthesizeError}</span>
 		</div>
