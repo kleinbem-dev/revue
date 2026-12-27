@@ -14,7 +14,7 @@ flowchart TD
   MCP["Coding Agent (stdio)"] --> McpSrv["MCP Server (src/mcp.rs)"]
   McpSrv --> Diff
   Server --> Diff
-  Diff --> Context["Diff + Tree + Skills (src/diff.rs, src/tree.rs, src/skills.rs)"]
+  Diff --> Context["Diff + Tree + Skills (src/diff/, src/tree.rs, src/skills.rs)"]
   Context --> Scrub["Secret Scrubber (src/scrubber.rs)"]
   Scrub --> Cascade["Provider Cascade (src/providers/)"]
   Cascade --> Judge["Pass 1 Detective -> Pass 2 Judge"]

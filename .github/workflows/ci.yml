@@ -14,7 +14,7 @@ jobs:
       contents: read
       security-events: write
       actions: read
-    uses: kleinbem/actions/.github/workflows/zizmor.yaml@f5247b1f4cfc750c0379c92b2c60abf1ef8902af # v1.11.0
+    uses: kleinbem/actions/.github/workflows/zizmor.yaml@d24fe938b1d979a618351be4173beb8294d8578d # v1.13.0
 
   check:
     runs-on: ubuntu-latest
@@ -23,8 +23,8 @@ jobs:
         with:
           persist-credentials: false
       - name: Lint workflows
-        uses: kleinbem/actions/actionlint@f5247b1f4cfc750c0379c92b2c60abf1ef8902af # v1.11.0
-      - uses: kleinbem/actions/nix-setup@f5247b1f4cfc750c0379c92b2c60abf1ef8902af # v1.11.0
+        uses: kleinbem/actions/actionlint@d24fe938b1d979a618351be4173beb8294d8578d # v1.13.0
+      - uses: kleinbem/actions/nix-setup@d24fe938b1d979a618351be4173beb8294d8578d # v1.13.0
       - name: Flake check
         run: nix flake check
       # flake check doesn't build packages; this is what catches a bad npm bump.
